@@ -3903,6 +3903,10 @@ impl CodebaseMetadata {
     /// [`Self::split_off_shared_entries`] split off a codebase this one is the rest of, so the codebase is the one they
     /// were taken from.
     pub fn join(&mut self, parts: impl IntoIterator<Item = CodebaseMetadata>) {
+        // The maps with an entry for each declaration are filled at once, each by a thread that is free.
+        let mut every_class_like = Vec::new();
+        let mut every_scanned_class_like = Vec::new();
+        let mut every_function_like = Vec::new();
         for part in parts {
             let CodebaseMetadata {
                 infer_types_from_usage: _,
@@ -3946,10 +3950,10 @@ impl CodebaseMetadata {
                 dev_packages,
                 scanned_class_likes,
             } = part;
-            self.class_likes.extend(class_likes);
-            self.scanned_class_likes.extend(scanned_class_likes);
+            every_class_like.push(class_likes);
+            every_scanned_class_like.push(scanned_class_likes);
+            every_function_like.push(function_likes);
             self.class_like_alias_declarations.extend(class_like_alias_declarations);
-            self.function_likes.extend(function_likes);
             self.symbols.extend(symbols.into_inner());
             if !constants.is_empty() {
                 self.constants.extend(constants);
@@ -3976,6 +3980,17 @@ impl CodebaseMetadata {
             self.application_files.extend(application_files);
             self.dev_packages.extend(dev_packages);
         }
+        let (class_likes, scanned_class_likes) = (&mut self.class_likes, &mut self.scanned_class_likes);
+        let function_likes = &mut self.function_likes;
+        rayon::join(
+            || every_function_like.into_iter().for_each(|part| function_likes.extend(part)),
+            || {
+                rayon::join(
+                    || every_class_like.into_iter().for_each(|part| class_likes.extend(part)),
+                    || every_scanned_class_like.into_iter().for_each(|part| scanned_class_likes.extend(part)),
+                )
+            },
+        );
         self.modules.sort_by_key(|module| (module.file, module.span.start.offset));
         self.extern_namespaces.sort_unstable();
         self.namespace_imports.sort_unstable();

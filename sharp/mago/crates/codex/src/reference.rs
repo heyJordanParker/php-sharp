@@ -373,7 +373,7 @@ pub enum SymbolReferenceKind {
 ///
 /// This is primarily used for dependency analysis, understanding code structure,
 /// and potentially for tasks like dead code detection or impact analysis.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[allow(clippy::struct_field_names)]
 pub struct SymbolReferences {
@@ -435,6 +435,130 @@ pub struct SymbolReferences {
     /// The parents each class-like inherits from, its direct parent class, its direct parent interfaces and its used
     /// traits, by the class-like, under the logical name of the file that declares it, as population records them.
     class_like_parents: StableMap<Word, SmallVec<[(Word, ClassLikeParents); 1]>>,
+}
+
+impl Clone for SymbolReferences {
+    /// Each edit's analysis starts from a copy of the last one's references, so the large maps are copied at once.
+    fn clone(&self) -> Self {
+        let Self {
+            symbol_references_to_symbols,
+            symbol_references_to_symbols_in_signature,
+            attribute_references,
+            attribute_references_in_signature,
+            symbol_references_to_overridden_members,
+            member_reads,
+            functionlike_references_to_functionlike_returns,
+            file_references_to_symbols,
+            file_references_to_symbols_in_signature,
+            property_write_references,
+            property_read_references,
+            file_property_write_references,
+            file_property_read_references,
+            class_like_parents,
+        } = self;
+        let (
+            symbol_references_to_symbols,
+            (symbol_references_to_symbols_in_signature, attribute_references, attribute_references_in_signature),
+            rest,
+        ) = at_once(
+            symbol_references_to_symbols.to.len() >= MANY,
+            || symbol_references_to_symbols.clone(),
+            || {
+                (
+                    symbol_references_to_symbols_in_signature.clone(),
+                    attribute_references.clone(),
+                    attribute_references_in_signature.clone(),
+                )
+            },
+            || Self {
+                symbol_references_to_overridden_members: symbol_references_to_overridden_members.clone(),
+                member_reads: member_reads.clone(),
+                functionlike_references_to_functionlike_returns: functionlike_references_to_functionlike_returns
+                    .clone(),
+                file_references_to_symbols: file_references_to_symbols.clone(),
+                file_references_to_symbols_in_signature: file_references_to_symbols_in_signature.clone(),
+                property_write_references: property_write_references.clone(),
+                property_read_references: property_read_references.clone(),
+                file_property_write_references: file_property_write_references.clone(),
+                file_property_read_references: file_property_read_references.clone(),
+                class_like_parents: class_like_parents.clone(),
+                ..Self::default()
+            },
+        );
+
+        Self {
+            symbol_references_to_symbols,
+            symbol_references_to_symbols_in_signature,
+            attribute_references,
+            attribute_references_in_signature,
+            ..rest
+        }
+    }
+}
+
+impl PartialEq for SymbolReferences {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            symbol_references_to_symbols,
+            symbol_references_to_symbols_in_signature,
+            attribute_references,
+            attribute_references_in_signature,
+            symbol_references_to_overridden_members,
+            member_reads,
+            functionlike_references_to_functionlike_returns,
+            file_references_to_symbols,
+            file_references_to_symbols_in_signature,
+            property_write_references,
+            property_read_references,
+            file_property_write_references,
+            file_property_read_references,
+            class_like_parents,
+        } = self;
+        let (bodies, signatures, rest) = at_once(
+            symbol_references_to_symbols.to.len() >= MANY,
+            || *symbol_references_to_symbols == other.symbol_references_to_symbols,
+            || {
+                *symbol_references_to_symbols_in_signature == other.symbol_references_to_symbols_in_signature
+                    && *attribute_references == other.attribute_references
+                    && *attribute_references_in_signature == other.attribute_references_in_signature
+            },
+            || {
+                *symbol_references_to_overridden_members == other.symbol_references_to_overridden_members
+                    && *member_reads == other.member_reads
+                    && *functionlike_references_to_functionlike_returns
+                        == other.functionlike_references_to_functionlike_returns
+                    && *file_references_to_symbols == other.file_references_to_symbols
+                    && *file_references_to_symbols_in_signature == other.file_references_to_symbols_in_signature
+                    && *property_write_references == other.property_write_references
+                    && *property_read_references == other.property_read_references
+                    && *file_property_write_references == other.file_property_write_references
+                    && *file_property_read_references == other.file_property_read_references
+                    && *class_like_parents == other.class_like_parents
+            },
+        );
+
+        bodies && signatures && rest
+    }
+}
+
+impl Eq for SymbolReferences {}
+
+/// The references from which on a copy or a comparison of them is worth more than one thread. One file's are fewer.
+const MANY: usize = 1024;
+
+/// The results of `first`, `second` and `third`, which run on the threads that are free when there are `many` references.
+fn at_once<A: Send, B: Send, C: Send>(
+    many: bool,
+    first: impl FnOnce() -> A + Send,
+    second: impl FnOnce() -> B + Send,
+    third: impl FnOnce() -> C + Send,
+) -> (A, B, C) {
+    if !many {
+        return (first(), second(), third());
+    }
+    let (first, (second, third)) = rayon::join(first, || rayon::join(second, third));
+
+    (first, second, third)
 }
 
 /// The parents one class-like inherits from, which a class-like with at most three holds inline.

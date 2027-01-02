@@ -761,6 +761,49 @@ struct StoredQueries {
     ahead: AnswersAhead,
 }
 
+/// Each of `file_states` by its file, in the order [`IncrementalAnalysisService::persist`] stores them.
+fn owners_of(file_states: &HashMap<FileId, Shared<FileState>>) -> Vec<(&FileId, &Shared<FileState>)> {
+    let mut owners: Vec<(&FileId, &Shared<FileState>)> = file_states.iter().collect();
+    owners.sort_unstable_by_key(|(file_id, _)| **file_id);
+
+    owners
+}
+
+/// A codebase as [`IncrementalAnalysisService::persist`] stores it: what no file owns, apart from the entries each copy
+/// of a codebase shares and from the maps made from the rest, and the entries of each file.
+#[derive(Debug)]
+struct TakenApart {
+    rest: CodebaseMetadata,
+    shared: CodebaseMetadata,
+    maps: DerivedMaps,
+    entries: Vec<CodebaseEntries>,
+}
+
+impl TakenApart {
+    /// Takes `codebase` apart, whose files hold `keys`, with each of its parts. The entries `prelude` holds are left out.
+    fn of<'codebase>(
+        codebase: &'codebase CodebaseMetadata,
+        keys: &[&'codebase CodebaseEntryKeys],
+        prelude: &CodebaseEntries,
+    ) -> (CodebaseParts<'codebase>, Self) {
+        let ((parts, rest, shared, maps), mut entries) = rayon::join(
+            || {
+                let parts = codebase.parts(keys);
+                let mut rest = parts.part(keys.len());
+                let mut shared = rest.split_off_shared_entries();
+                let maps = rest.split_off_derived_maps();
+                shared.remove_entries_shared_with(prelude);
+
+                (parts, rest, shared, maps)
+            },
+            || codebase.file_entries(keys),
+        );
+        entries.truncate(keys.len());
+
+        (parts, Self { rest, shared, maps, entries })
+    }
+}
+
 /// The answers that threads of their own read while the project loads, by their objects. An edit of a body leaves most
 /// of them as they are, and the analysis then finds them read.
 #[derive(Debug, Default)]
@@ -999,8 +1042,9 @@ impl StoredAnalysis {
                                 if let Some((_, call_targets, state, _)) = &mut blob.0 {
                                     state.call_targets = std::mem::take(call_targets);
                                 }
+                                let entries = blob.1.shared_entries();
 
-                                Some((name, id, blob))
+                                Some((name, id, blob, entries))
                             })
                             .collect::<Option<Vec<_>>>()
                     },
@@ -1024,7 +1068,7 @@ impl StoredAnalysis {
         let mut joined = Vec::with_capacity(parts.len());
         let mut hosted_files = HashMap::default();
         let mut hosted_parts = HashMap::default();
-        for (name, id, (file, part, hosted_part)) in parts {
+        for (name, id, (file, part, hosted_part), entries) in parts {
             let hosted_entries = hosted_part.as_ref().map(CodebaseMetadata::shared_entries);
             let (state, hosted) = match file {
                 Some((file_id, _, state, hosted)) => {
@@ -1039,7 +1083,7 @@ impl StoredAnalysis {
                 }
                 None => (None, None),
             };
-            stored.insert(name, StoredPart { id, state, entries: part.shared_entries(), hosted, hosted_entries });
+            stored.insert(name, StoredPart { id, state, entries, hosted, hosted_entries });
             joined.push(part);
         }
         let prelude_entries = prelude.shared_entries();
@@ -1531,6 +1575,9 @@ pub struct IncrementalAnalysisService {
     lowering_files: Option<HashSet<FileId>>,
     /// What [`Self::compile_ahead`] lowered, which the next [`Self::compile`] takes.
     lowered_ahead: Option<compile::Ahead>,
+    /// Whether a [`Self::persist`] follows the next compile, and the codebase that compile took apart for it.
+    persists_next: bool,
+    taken_apart: Mutex<Option<TakenApart>>,
     /// The `.sharp` files under `includes` a compile checks as files of the project, which no extension host analyzes or
     /// reports on, as none does on a `.php` include.
     included_files: HashSet<FileId>,
@@ -1782,6 +1829,8 @@ impl IncrementalAnalysisService {
             node_analysis_files: None,
             lowering_files: None,
             lowered_ahead: None,
+            persists_next: false,
+            taken_apart: Mutex::default(),
             included_files: HashSet::default(),
             package_sources_only: false,
             autoloader: None,
@@ -1886,7 +1935,7 @@ impl IncrementalAnalysisService {
     ///
     /// Call this after an analysis fails: a failed analysis leaves its state half updated.
     pub fn reset(&mut self) {
-        self.codebase = CodebaseMetadata::new();
+        self.take_codebase(CodebaseMetadata::new());
         self.native_symbol_references = Shared::default();
         self.external_symbol_references = Shared::default();
         self.late_symbol_references = Shared::default();
@@ -1973,6 +2022,29 @@ impl IncrementalAnalysisService {
         Ok((effects?, groups?))
     }
 
+    /// Has the next compile take the codebase apart while it lowers the changed files, for the [`Self::persist`] after it.
+    pub fn persist_after_compile(&mut self) {
+        self.persists_next = true;
+    }
+
+    /// Takes the codebase apart for [`Self::persist`], when [`Self::persist_after_compile`] asked for it. A store of the
+    /// analysis with the extension hosts takes the one without them apart itself.
+    fn take_apart_ahead(&self) {
+        if !self.persists_next || self.plain.is_some() {
+            return;
+        }
+        let owners = owners_of(&self.file_states);
+        let keys: Vec<&CodebaseEntryKeys> = owners.iter().map(|(_, state)| &state.entry_keys).collect();
+        let (_, apart) = TakenApart::of(&self.codebase, &keys, &self.prelude_entries);
+        *self.taken_apart.lock().unwrap_or_else(PoisonError::into_inner) = Some(apart);
+    }
+
+    /// Takes `codebase` as the analysis's, which was never taken apart.
+    fn take_codebase(&mut self, codebase: CodebaseMetadata) {
+        self.codebase = codebase;
+        *self.taken_apart.get_mut().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     /// Stores the service's state after its last analysis in `objects`, as a tree [`Self::restore`] reads back, and
     /// gives the tree's ID: each file's state with the codebase part it owns, and the part of the class-likes and
     /// function-likes no file owns, each in a blob of its own, and the rest of the state in the [`STATE`] blob after
@@ -2002,34 +2074,21 @@ impl IncrementalAnalysisService {
                 "a vendor file the analysis read has no path or status to read it again by".to_string(),
             ));
         };
-        let mut owners: Vec<(&FileId, &Shared<FileState>)> =
-            plain.map_or(&self.file_states, |plain| &plain.file_states).iter().collect();
-        owners.sort_unstable_by_key(|(file_id, _)| **file_id);
+        let owners = owners_of(plain.map_or(&self.file_states, |plain| &plain.file_states));
         let codebase = plain.map_or(&self.codebase, |plain| &plain.codebase);
         let keys: Vec<&CodebaseEntryKeys> = owners.iter().map(|(_, state)| &state.entry_keys).collect();
         let batch = objects.batch().map_err(not_stored)?;
         // What the effects solve left is encoded while the codebase is taken apart.
-        let ((parts, rest, shared, maps, entries), solve) = rayon::join(
-            || {
-                let ((parts, rest, shared, maps), mut entries) = rayon::join(
-                    || {
-                        let parts = codebase.parts(&keys);
-                        let mut rest = parts.part(keys.len());
-                        let mut shared = rest.split_off_shared_entries();
-                        let maps = rest.split_off_derived_maps();
-                        let prelude = plain.map_or(&self.prelude_entries, |plain| &plain.prelude_entries);
-                        shared.remove_entries_shared_with(prelude);
-
-                        (parts, rest, shared, maps)
-                    },
-                    || codebase.file_entries(&keys),
-                );
-                entries.truncate(keys.len());
-
-                (parts, rest, shared, maps, entries)
+        let ahead = self.taken_apart.lock().unwrap_or_else(PoisonError::into_inner).take().filter(|_| plain.is_none());
+        let prelude = plain.map_or(&self.prelude_entries, |plain| &plain.prelude_entries);
+        let ((parts, taken), solve) = rayon::join(
+            || match ahead {
+                Some(taken) => (codebase.parts(&keys), taken),
+                None => TakenApart::of(codebase, &keys, prelude),
             },
             || self.store_solve(&batch, objects),
         );
+        let TakenApart { rest, shared, maps, entries } = taken;
         let (effects, effect_groups) = solve?;
         let left = vec![shared.shared_entries()];
         let (hosted_files, hosted_parts, hosted_entries, only): (_, _, Vec<Option<CodebaseEntries>>, _) = match plain {
@@ -2530,7 +2589,7 @@ impl IncrementalAnalysisService {
         self.file_states = file_states;
         self.prelude_entries = prelude_entries;
         *self.stored_rest.get_mut().unwrap_or_else(PoisonError::into_inner) = Some(stored_rest);
-        self.codebase = codebase;
+        self.take_codebase(codebase);
         self.effects.take();
         *self.queries.get_mut().unwrap_or_else(PoisonError::into_inner) = Some(StoredQueries {
             objects: objects.clone(),
@@ -3170,10 +3229,12 @@ impl IncrementalAnalysisService {
             .filter(|(file_id, _)| library.is_none_or(|held| !held.contains_key(*file_id)))
             .collect();
         signatures.sort_unstable_by_key(|(file_id, _)| **file_id);
+        let hashes: Vec<[u8; 16]> =
+            signatures.par_iter().with_min_len(64).map(|(_, signature)| unit::declarations_hash(signature)).collect();
         let mut bytes = Vec::with_capacity(signatures.len() * 24 + 32);
-        for (file_id, signature) in signatures {
+        for ((file_id, _), hash) in signatures.iter().zip(hashes) {
             bytes.extend(file_id.as_u64().to_le_bytes());
-            bytes.extend(unit::declarations_hash(signature));
+            bytes.extend(hash);
         }
         bytes.extend(self.library_declarations().as_bytes());
 
@@ -3523,7 +3584,7 @@ impl IncrementalAnalysisService {
                 .map_err(mago_analyzer::error::AnalysisError::from)?;
             let (codebase, native_symbol_references) = (self.prelude)();
             self.prelude_entries = codebase.shared_entries();
-            self.codebase = codebase;
+            self.take_codebase(codebase);
             self.native_symbol_references = Shared::new(native_symbol_references);
             self.external_symbol_references = Shared::default();
             self.late_symbol_references = Shared::default();
@@ -3819,7 +3880,7 @@ impl IncrementalAnalysisService {
         self.store_parse_issues(per_file_parse_issues);
         self.store_call_targets(per_file_call_targets);
 
-        self.codebase = merged_codebase;
+        self.take_codebase(merged_codebase);
         self.refresh_late_reference_issues();
         self.initialized = true;
 
@@ -4736,7 +4797,7 @@ impl IncrementalAnalysisService {
             self.store_call_targets(per_file_call_targets);
             self.store_lowering_inputs(lowering_inputs);
 
-            self.codebase = merged_codebase;
+            self.take_codebase(merged_codebase);
             self.refresh_late_reference_issues();
 
             return Ok(Pass::Analyzed(analysis_result));
@@ -5301,7 +5362,7 @@ impl IncrementalAnalysisService {
         self.store_call_targets(per_file_call_targets);
         self.store_lowering_inputs(lowering_inputs);
 
-        self.codebase = merged_codebase;
+        self.take_codebase(merged_codebase);
         self.refresh_late_reference_issues();
 
         Ok(Pass::Analyzed(analysis_result))

@@ -269,11 +269,16 @@ pub(crate) fn default_class(name: &[u8]) -> Option<&'static [u8]> {
 /// `Sharp\Time\Clock` for `Clock`, spec section 29, or the [effect of `emit`](EMIT_EFFECT), which no `effect` class
 /// is.
 pub(crate) fn standard_effect(name: &[u8]) -> Option<&'static [u8]> {
-    sharp_classes::STANDARD_EFFECTS
-        .into_iter()
-        .chain([EMIT_EFFECT])
-        .find(|effect| default_short_name(effect) == name)
-        .map(str::as_bytes)
+    static EFFECTS: LazyLock<HashMap<&'static [u8], &'static [u8]>> = LazyLock::new(|| {
+        let mut effects = HashMap::default();
+        for effect in sharp_classes::STANDARD_EFFECTS.into_iter().chain([EMIT_EFFECT]) {
+            effects.entry(default_short_name(effect)).or_insert(effect.as_bytes());
+        }
+
+        effects
+    });
+
+    EFFECTS.get(name).copied()
 }
 
 /// Whether a plain PHP class-like whose short name is `name` wins over a default class-like or a standard effect in its

@@ -245,6 +245,11 @@ impl Server {
         TestsAhead(Arc::clone(&self.walked))
     }
 
+    /// Has the next [`Self::compile`] prepare for the [`Self::persist`] after it while it lowers the changed files.
+    pub fn persist_after_compile(&mut self) {
+        self.service.persist_after_compile();
+    }
+
     /// Starts to work out [`Self::walked_tests`] on a thread of its own, with a stack of `stack_size` bytes, while the
     /// caller goes on.
     pub fn walk_tests_ahead(&self, stack_size: usize) {

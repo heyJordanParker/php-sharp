@@ -1605,6 +1605,7 @@ impl IncrementalAnalysisService {
         let (forms, fingerprints) = rayon::in_place_scope(|scope| {
             scope.spawn(|_| bodies = Some(Bodies::of(service, declarations, &file_ids, &reads.bodies)));
             scope.spawn(|_| module_files = Some(service.module_files()));
+            scope.spawn(|_| service.take_apart_ahead());
             // A library file inlines the forms whose body is one call of an engine function, which call no other form, so
             // no library file's lowering is needed to take them. Whether it keeps its compiled file reads their
             // fingerprints, and the files that keep theirs give the forms the others' lowering and keys read.

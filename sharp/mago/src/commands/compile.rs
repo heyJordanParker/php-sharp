@@ -197,7 +197,7 @@ const INPUTS_START: &[u8; 16] = b"sharp inputs v1\n";
 const COMPILED_FILES: &str = "compiled.bin";
 
 /// The [`Built`] of the last whole build, in a [`sources_folder`].
-const BUILT: &str = "built.json";
+const BUILT: &str = "built.bin";
 
 /// The folder of the `.sharp` folder that holds one folder for each list of sources a command compiled, as
 /// [`sources_folder`] names it.
@@ -2881,8 +2881,11 @@ fn compiled(
     beside: &BesideBuild,
 ) -> Result<CompiledProject, Error> {
     loop {
-        if let Some(compiled) = compiled_unless_overtaken(configuration, color_choice, hosts, keeping, folders, beside)?
-        {
+        let compile = || compiled_unless_overtaken(configuration, color_choice, hosts, keeping, folders, beside);
+        // On a thread of the pool, each piece of work the compile splits starts without waking another thread. One that
+        // waits for extension hosts stays off it, since a pool of one thread would then wait for itself.
+        let compiled = if hosts.is_none() { rayon::scope(|_| compile()) } else { compile() };
+        if let Some(compiled) = compiled? {
             return Ok(compiled);
         }
     }
@@ -2922,7 +2925,7 @@ impl Built {
     /// The last whole build under `configuration`, when it is the one that left the record whose hash is `record`.
     pub(crate) fn read(configuration: &Configuration, record: [u8; 16]) -> Option<Self> {
         let bytes = std::fs::read(Self::path(configuration)?).ok()?;
-        let built: Self = serde_json::from_slice(&bytes).ok()?;
+        let (built, _): (Self, usize) = bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).ok()?;
 
         (built.record == record && built.settings == settings_hash(configuration)).then_some(built)
     }
@@ -2932,11 +2935,9 @@ impl Built {
         let Some(path) = Self::path(configuration) else {
             return;
         };
-        let written = serde_json::to_vec(self).map_err(Error::from).and_then(|bytes| {
-            write_by_rename(&path, &bytes)?;
-
-            Ok(())
-        });
+        let written = bincode::serde::encode_to_vec(self, bincode::config::standard())
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| write_by_rename(&path, &bytes).map_err(|error| error.to_string()));
         if let Err(error) = written {
             tracing::debug!("The next build runs again, since {} can't be written: {error}.", path.display());
         }
@@ -3393,6 +3394,9 @@ fn compiled_unless_overtaken(
         // A run that reports from this analysis names what each test reaches, which is worked out meanwhile.
         if keeping == Keeping::Analysis {
             server.walk_tests_ahead(configuration.stack_size);
+        }
+        if !matches!(keeping, Keeping::Hosts(_)) && record.is_some() {
+            server.persist_after_compile();
         }
         let compilations = server.compile(
             Folder { last, compiled: &compiled, intact: &mut intact, write: &write },
@@ -5050,6 +5054,9 @@ fn library_checker() -> [u8; 16] {
     }
 }
 
+/// What a refusal of the installed standard library says to do.
+const REINSTALL: &str = "Reinstall PHP#.";
+
 /// The standard library's codex, which the project's analysis takes the library from: the one PHP# wrote at its release
 /// into the `.sharp` folder of the library's package, beside a compiled file of each of the library's files, which the
 /// engine runs. None when the project installs no standard library, or holds the library's own sources, as the
@@ -5071,42 +5078,62 @@ pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Resu
         return Ok(None);
     };
     let folder = package.join(unit::COMPILED_FOLDER);
-    let reinstall = "Reinstall PHP#.";
     let path = folder.join(LIBRARY_CODEX);
     let Ok(bytes) = std::fs::read(&path) else {
-        return Err(format!("{} is missing, so the PHP# standard library can't be read. {reinstall}", path.display()));
+        return Err(format!("{} is missing, so the PHP# standard library can't be read. {REINSTALL}", path.display()));
     };
-    let (mut codex, sources) = LibraryCodex::decode(&bytes, VERSION).map_err(|error| match error {
+    // The files beside the codex are checked while it is decoded.
+    let (decoded, (sources, checked)) = rayon::join(
+        || LibraryCodex::decode(&bytes, VERSION),
+        || {
+            let sources = library_sources(root, &package, &library);
+
+            (sources, library_files(root, &package, &library))
+        },
+    );
+    let (mut codex, compiled_from) = decoded.map_err(|error| match error {
         CodexError::OtherRelease(release) => format!(
-            "This project's PHP# standard library was compiled by PHP# {release}, and mago is {VERSION}. {reinstall}"
+            "This project's PHP# standard library was compiled by PHP# {release}, and mago is {VERSION}. {REINSTALL}"
         ),
-        CodexError::Unreadable => format!("{} is damaged. {reinstall}", path.display()),
+        CodexError::Unreadable => format!("{} is damaged. {REINSTALL}", path.display()),
     })?;
-    if sources != library_sources(root, &package, &library) {
+    if compiled_from != sources {
         return Err(format!(
             "This project's PHP# standard library doesn't match its compiled codex: the codex was compiled from other \
-             sources. {reinstall}"
+             sources. {REINSTALL}"
         ));
     }
+    codex.relocate(checked?);
+
+    Ok(Some(Arc::new(codex)))
+}
+
+/// Each of `library`, the standard library's files in the folder `package`, by the ID the release gave it, with the ID
+/// and the name the project at `root` gives it, which names it from its own folder. Fails when the package's `.sharp`
+/// folder lacks the compiled file of one, or another release wrote it.
+fn library_files(
+    root: &Path,
+    package: &Path,
+    library: &[Arc<File>],
+) -> Result<HashMap<FileId, (FileId, Vec<u8>)>, String> {
     let release = library_checker();
-    let generation = unit::newest_generation(&folder);
+    let generation = unit::newest_generation(&package.join(unit::COMPILED_FOLDER));
     let stamps = generation.join(unit::GENERATION_INPUTS);
     let released = read_in_generation(&generation, &stamps).ok().flatten();
     if !released.as_deref().and_then(unit::generation_header).is_some_and(|(header, _)| header.checker == release) {
         return Err(format!(
-            "{} was compiled by another release of PHP#, and mago is {VERSION}. {reinstall}",
+            "{} was compiled by another release of PHP#, and mago is {VERSION}. {REINSTALL}",
             stamps.display()
         ));
     }
-    // The release named each library file from the package's folder, and the project names it from its own.
     let mut moved: HashMap<FileId, (FileId, Vec<u8>)> = HashMap::default();
     let mut compiled_files: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for file in &library {
+    for file in library {
         let source = source_path(root, file);
-        let Ok(relative) = source.strip_prefix(&package) else {
+        let Ok(relative) = source.strip_prefix(package) else {
             continue;
         };
-        moved.insert(released_id(root, &package, file), (file.id, file.name.to_vec()));
+        moved.insert(released_id(root, package, file), (file.id, file.name.to_vec()));
         compiled_files.push((generation.join(relative).with_extension("sharpc"), source));
     }
     let held = sharp::generation_has_files(
@@ -5119,16 +5146,15 @@ pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Resu
         for (compiled, source) in &compiled_files {
             if !has_in_generation(&generation, compiled) {
                 return Err(format!(
-                    "{} is missing, so {} can't run. {reinstall}",
+                    "{} is missing, so {} can't run. {REINSTALL}",
                     compiled.display(),
                     source.display()
                 ));
             }
         }
     }
-    codex.relocate(moved);
 
-    Ok(Some(Arc::new(codex)))
+    Ok(moved)
 }
 
 /// The ID the release gave `file`, a standard library file of the project at `root`, whose package is the folder

@@ -38,7 +38,6 @@ use mago_word::empty_word;
 use mago_word::word;
 use rayon::iter::IntoParallelIterator;
 use rayon::iter::ParallelIterator;
-use rayon::slice::ParallelSliceMut;
 
 use crate::code::IssueCode;
 use crate::statement::module::Bound;
@@ -270,8 +269,7 @@ fn namespace_as_written(codebase: &CodebaseMetadata, namespace: Word) -> String 
 
 /// The references of an analysis by where each is made, built once and walked from any test.
 ///
-/// It numbers each declaration in the order of the names, and each class-like, so a walk marks what it reached with one
-/// bit each.
+/// It numbers each declaration and each class-like, so a walk marks what it reached with one bit each.
 pub struct ReferenceGraph<'codebase> {
     codebase: &'codebase CodebaseMetadata,
     declarations: Vec<Declaration>,
@@ -386,63 +384,93 @@ struct Served<'codebase> {
     module: Option<FileId>,
 }
 
+/// Numbers names in the order they come, each once.
+#[derive(Default)]
+struct Numbers {
+    names: Vec<SymbolIdentifier>,
+    numbers: HashMap<SymbolIdentifier, u32>,
+}
+
+impl Numbers {
+    fn add(&mut self, name: SymbolIdentifier) {
+        let next = u32::try_from(self.names.len()).unwrap_or(u32::MAX);
+        if *self.numbers.entry(name).or_insert(next) == next {
+            self.names.push(name);
+        }
+    }
+}
+
+/// What each declaration of `parts` references.
+fn references_of(parts: SymbolReferenceParts<'_>) -> References {
+    let mut references = References::default();
+    parts.for_each_reference(|origin, target, kind| {
+        // An override names what it replaces and a return value's use names its function: neither runs it.
+        if let ReferenceOrigin::Symbol(from) = origin
+            && !matches!(kind, SymbolReferenceKind::OverriddenMember | SymbolReferenceKind::FunctionLikeReturn)
+        {
+            references.entry(from).or_default().push((target, kind));
+        }
+    });
+
+    references
+}
+
+/// Each method of `codebase` that listens, with the event classes it listens to.
+fn listening_rows_of(codebase: &CodebaseMetadata) -> Vec<((Word, Word), Vec<Word>)> {
+    codebase
+        .listener_rows()
+        .iter()
+        .map(|(key, row)| {
+            (*key, row.listens.iter().flat_map(class_names).map(|event| codebase.class_key(event)).collect())
+        })
+        .collect()
+}
+
 impl<'codebase> ReferenceGraph<'codebase> {
     #[must_use]
     pub fn new(codebase: &'codebase CodebaseMetadata, parts: SymbolReferenceParts<'_>) -> Self {
-        let mut references = References::default();
-        parts.for_each_reference(|origin, target, kind| {
-            // An override names what it replaces and a return value's use names its function: neither runs it.
-            if let ReferenceOrigin::Symbol(from) = origin
-                && !matches!(kind, SymbolReferenceKind::OverriddenMember | SymbolReferenceKind::FunctionLikeReturn)
-            {
-                references.entry(from).or_default().push((target, kind));
-            }
-        });
-        let by_members: HashSet<(Word, SymbolIdentifier)> = references
-            .iter()
-            .filter(|((class, member), _)| *class != empty_word() && *member != empty_word())
-            .flat_map(|((class, _), targets)| targets.iter().map(|(target, _)| (*class, *target)))
-            .collect();
-        let definitions = definition_hashes(codebase);
-        let listening_rows: Vec<((Word, Word), Vec<Word>)> = codebase
-            .listener_rows()
-            .iter()
-            .map(|(key, row)| {
-                (*key, row.listens.iter().flat_map(class_names).map(|event| codebase.class_key(event)).collect())
-            })
-            .collect();
+        let ((references, by_members), (definitions, listening_rows)) = rayon::join(
+            || {
+                let references = references_of(parts);
+                let by_members: HashSet<(Word, SymbolIdentifier)> = references
+                    .iter()
+                    .filter(|((class, member), _)| *class != empty_word() && *member != empty_word())
+                    .flat_map(|((class, _), targets)| targets.iter().map(|(target, _)| (*class, *target)))
+                    .collect();
 
-        let mut names: HashSet<SymbolIdentifier> = definitions.keys().copied().collect();
-        names.extend(references.keys().copied());
-        names.extend(references.values().flatten().map(|(target, _)| *target));
-        names.extend(listening_rows.iter().map(|(key, _)| *key));
+                (references, by_members)
+            },
+            || (definition_hashes(codebase), listening_rows_of(codebase)),
+        );
+
+        let mut numbers = Numbers::default();
+        definitions.keys().for_each(|name| numbers.add(*name));
+        for (name, targets) in &references {
+            numbers.add(*name);
+            targets.iter().for_each(|(target, _)| numbers.add(*target));
+        }
+        listening_rows.iter().for_each(|(key, _)| numbers.add(*key));
         // A class-like has the method where it declares one or stands below a class-like that does.
         let program_entry = word(PROGRAM_ENTRY);
         let declaring = codebase.function_likes.keys().filter(|(_, member)| *member == program_entry);
         for class in declaring.map(|(class, _)| *class).filter(|class| *class != empty_word()) {
             let below = codebase.all_class_like_descendants.get(&class).into_iter().flatten().copied();
-            names.extend(
-                std::iter::once(class)
-                    .chain(below)
-                    .filter(|name| {
-                        codebase
-                            .class_likes
-                            .get(name)
-                            .is_some_and(|class| class.declaring_method_ids.contains_key(&program_entry))
-                    })
-                    .map(|name| (name, program_entry)),
-            );
+            for name in std::iter::once(class).chain(below) {
+                let has_the_method = codebase
+                    .class_likes
+                    .get(&name)
+                    .is_some_and(|class| class.declaring_method_ids.contains_key(&program_entry));
+                if has_the_method {
+                    numbers.add((name, program_entry));
+                }
+            }
         }
         let mut class_names_used: WordSet = codebase.class_likes.keys().copied().collect();
-        class_names_used.extend(names.iter().map(|(class, _)| *class).filter(|class| *class != empty_word()));
+        class_names_used.extend(numbers.names.iter().map(|(class, _)| *class).filter(|class| *class != empty_word()));
         class_names_used.extend(listening_rows.iter().flat_map(|(_, events)| events.iter().copied()));
-        names.extend(class_names_used.iter().map(|class| (*class, empty_word())));
+        class_names_used.iter().for_each(|class| numbers.add((*class, empty_word())));
 
-        let mut names: Vec<SymbolIdentifier> = names.into_iter().collect();
-        names.par_sort_unstable_by(|left, right| {
-            (left.0.as_bytes(), left.1.as_bytes()).cmp(&(right.0.as_bytes(), right.1.as_bytes()))
-        });
-        let numbers: HashMap<SymbolIdentifier, u32> = names.iter().copied().zip(0u32..).collect();
+        let Numbers { names, numbers } = numbers;
         let classes: Vec<Class> = names
             .iter()
             .zip(0u32..)
@@ -528,17 +556,19 @@ impl<'codebase> ReferenceGraph<'codebase> {
         for module in modules {
             hasher.write_u64(module);
         }
-        // The numbers are in the order of the names.
-        for number in reach.declarations.iter() {
-            if let Some(hash) = self.declarations[number as usize].named_hash() {
-                hasher.write_u64(hash);
-            }
+        // Another build may number the declarations otherwise, so their hashes are added up, which no order changes.
+        let (mut declared, mut sum) = (0u64, 0u64);
+        for hash in reach.declarations.iter().filter_map(|number| self.declarations[number as usize].named_hash()) {
+            declared += 1;
+            sum = sum.wrapping_add(hash);
         }
+        hasher.write_u64(declared);
+        hasher.write_u64(sum);
 
         hasher.finish()
     }
 
-    /// The declarations `reach` holds, as the references name them.
+    /// The declarations `reach` holds, as the references name them, in no order.
     pub fn symbols(&self, reach: &Reach) -> impl Iterator<Item = SymbolIdentifier> {
         reach.declarations.iter().map(|number| self.declarations[number as usize].name)
     }

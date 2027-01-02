@@ -199,7 +199,8 @@ impl Tree {
     /// Returns [`io::ErrorKind::InvalidData`] when `bytes` encode no tree.
     fn decode(mut bytes: &[u8]) -> io::Result<Self> {
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, "an object of the store is no tree");
-        let mut tree = Self::new();
+        // The names are in order, so the tree is built whole in place of name by name.
+        let mut entries = Vec::with_capacity(bytes.len() / 48);
         while !bytes.is_empty() {
             let space = bytes.iter().position(|byte| *byte == b' ').ok_or_else(invalid)?;
             let kind = match &bytes[..space] {
@@ -211,11 +212,11 @@ impl Tree {
             let end = bytes.iter().position(|byte| *byte == 0).ok_or_else(invalid)?;
             let name = bytes[..end].to_vec();
             let id = bytes.get(end + 1..end + 33).ok_or_else(invalid)?;
-            tree.insert(name, kind, ObjectId(id.try_into().map_err(|_| invalid())?));
+            entries.push((name, (kind, ObjectId(id.try_into().map_err(|_| invalid())?))));
             bytes = &bytes[end + 33..];
         }
 
-        Ok(tree)
+        Ok(Self(entries.into_iter().collect()))
     }
 }
 

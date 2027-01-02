@@ -177,13 +177,25 @@ where
     K: Eq + std::hash::Hash,
     T: PartialEq,
 {
+    // A population adds and removes few entries, so most stand where they stood when they were copied, and need no lookup.
+    let mut others = Vec::new();
+    let mut places = entries.iter_mut();
     for (key, copy) in before {
-        if let Some(entry) = entries.get_mut(&key)
-            && !Shared::ptr_eq(entry, &copy)
-            && **entry == *copy
-        {
-            *entry = copy;
+        match places.next() {
+            Some((at, entry)) if *at == key => keep_when_equal(entry, copy),
+            _ => others.push((key, copy)),
         }
+    }
+    for (key, copy) in others {
+        if let Some(entry) = entries.get_mut(&key) {
+            keep_when_equal(entry, copy);
+        }
+    }
+}
+
+fn keep_when_equal<T: PartialEq>(entry: &mut Shared<T>, copy: Shared<T>) {
+    if !Shared::ptr_eq(entry, &copy) && **entry == *copy {
+        *entry = copy;
     }
 }
 
