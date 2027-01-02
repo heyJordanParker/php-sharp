@@ -5073,6 +5073,22 @@ fn error_write(parts: Vec<mir::Part>) -> mir::Statement {
     }
 }
 
+/// Whether the collections in `given` are held as those in `taken` are. The values right in it may differ, which
+/// [`Front::widened`] turns into the others.
+fn holds_alike(given: &Concrete, taken: &Concrete) -> bool {
+    let (given, taken) = match (given, taken) {
+        (Concrete::Nullable(given), taken) => return holds_alike(given, taken),
+        (given, Concrete::Nullable(taken)) => return holds_alike(given, taken),
+        (Concrete::List(given), Concrete::List(taken)) | (Concrete::Map(_, given), Concrete::Map(_, taken)) => {
+            (given, taken)
+        }
+        _ => return true,
+    };
+    let inner = |held: &Concrete| matches!(held, Concrete::List(_) | Concrete::Map(..));
+
+    !inner(given) || !inner(taken) || given.kind() == taken.kind() && holds_alike(given, taken)
+}
+
 /// The `int?` of the place `at` gives, which is below 0 for none.
 fn place_or_null(body: &mut Body<'_>, at: mir::Expression) -> mir::Expression {
     let found = body.temporary(Type::Int);
@@ -10799,6 +10815,11 @@ impl<'program, 'check> Front<'program, 'check> {
             Some(hint) => self.value_type(body, hint)?,
             None => self.type_of(body, declaration.value)?,
         };
+        if let Some(hint) = declaration.hint {
+            let scope: Vec<Vec<u8>> = body.arguments.iter().map(|(name, _)| name.clone()).collect();
+            let taken = self.written(hint, &scope)?.with(body.arguments);
+            self.lands(body, declaration.value, taken)?;
+        }
         // A literal whose values are all `null` has no `Map`'s type of its own, so the written one gives it.
         let value = match (declaration.hint, declaration.value.unparenthesized()) {
             (Some(hint), Expression::Array(array)) if self.table_of(body, declaration.value)?.is_none() => {
@@ -16269,21 +16290,32 @@ impl<'program, 'check> Front<'program, 'check> {
 
     /// Whether the call `call` takes an `Iterable` of values of any type as its parameter at `position`.
     fn takes_any_items(&self, body: &Body<'_>, call: &Expression<'_>, position: usize) -> bool {
-        let Some(target) = self.checked.types().call_target(call) else {
-            return false;
-        };
-        let tables = body.tables;
-        let class = target.class.as_bytes();
-        let Some((key, _)) = tables.templates.iter().find(|(key, _)| key.eq_ignore_ascii_case(class)) else {
-            return false;
-        };
-        let Some((_, method)) = inheritance::declaration(&tables.templates, key, target.name.as_bytes()) else {
-            return false;
-        };
-
-        let taken = method.parameters.get(position).and_then(|taken| taken.with(&[]));
+        let taken = self.taken_by(body, call, position);
 
         matches!(taken, Some(Concrete::Iterable(element)) if matches!(*element, Concrete::Value(Type::Mixed)))
+    }
+
+    /// What the method that `call` calls declares its parameter at `position` as, or none for a type parameter's.
+    fn taken_by(&self, body: &Body<'_>, call: &Expression<'_>, position: usize) -> Option<Concrete> {
+        let target = self.checked.types().call_target(call)?;
+        let tables = body.tables;
+        let class = target.class.as_bytes();
+        let (key, _) = tables.templates.iter().find(|(key, _)| key.eq_ignore_ascii_case(class))?;
+        let (_, method) = inheritance::declaration(&tables.templates, key, target.name.as_bytes())?;
+
+        method.parameters.get(position)?.with(&[])
+    }
+
+    /// Refuses a collection whose inner collections are held another way than those of the type it lands in, as a
+    /// `List<List<int>>` in a `List<List<Any?>>`.
+    fn lands(&self, body: &Body<'_>, value: &Expression<'_>, taken: Option<Concrete>) -> Result<(), Unsupported> {
+        let given = self.concrete(self.checked.types().expression_type(value), body.arguments);
+        match (given, taken) {
+            (Some(given), Some(taken)) if !self.checked.file().is_standard_library && !holds_alike(&given, &taken) => {
+                self.refuse(value, "A collection whose inner values are of any type")
+            }
+            _ => Ok(()),
+        }
     }
 
     fn arguments(
@@ -16358,6 +16390,9 @@ impl<'program, 'check> Front<'program, 'check> {
                     self.query(body, expression, value, arrow, parameter)?
                 }
                 value => {
+                    if matches!(kind, Type::List(_) | Type::Table { .. }) {
+                        self.lands(body, value, self.taken_by(body, expression, parameter))?;
+                    }
                     self.any_items.set(kind == Type::Async && self.takes_any_items(body, expression, parameter));
                     self.expression_as(body, value, Some(kind))?
                 }
