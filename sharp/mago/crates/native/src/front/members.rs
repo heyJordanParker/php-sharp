@@ -478,6 +478,21 @@ impl<'program> Front<'program, '_> {
         Ok(mir::Expression::Call(function, arguments))
     }
 
+    /// Whether the storage of `member`, which the class `declaring` declares, may hold no value yet.
+    pub(super) fn may_be_unwritten(&self, tables: &Tables, declaring: &Instance, member: &Member) -> bool {
+        // An object made with no member set leaves an `init` one empty, which only a counted value can say.
+        let is_empty = || {
+            member.is_init
+                && member.initial.is_none()
+                && !matches!(member.written, Some(Written::Nullable(_)))
+                && self
+                    .info(tables, declaring)
+                    .is_some_and(|class| class.fields.get(&member.name).is_some_and(|(_, kind)| kind.is_counted()))
+        };
+
+        tables.templates.get(&declaring.class).is_some_and(|class| class.unset.contains(&member.name)) || is_empty()
+    }
+
     fn initialized_function(&self, tables: &Tables) -> mir::FunctionId {
         let [held, name, receiver] = [0, 1, 2].map(mir::Local);
         let unread = || thrown("`isInitialized` of this property is not compiled yet.", Type::Bool);
@@ -487,16 +502,8 @@ impl<'program> Front<'program, '_> {
                 continue;
             };
             let found = members.into_iter().map(|(declaring, member)| {
-                let late = tables.templates.get(declaring).is_some_and(|class| class.unset.contains(&member.name));
                 let declaring = Instance { class: declaring.to_vec(), arguments: Vec::new() };
-                // An object made with no member set leaves an `init` one empty, which only a counted value can say.
-                let empty = member.is_init
-                    && member.initial.is_none()
-                    && !matches!(member.written, Some(Written::Nullable(_)))
-                    && self
-                        .info(tables, &declaring)
-                        .is_some_and(|class| class.fields.get(&member.name).is_some_and(|(_, kind)| kind.is_counted()));
-                if !late && !empty {
+                if !self.may_be_unwritten(tables, &declaring, member) {
                     return (member.name.clone(), mir::Expression::Bool(true));
                 }
                 let written = self.info(tables, &declaring).and_then(|class| {

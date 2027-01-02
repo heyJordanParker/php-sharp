@@ -5,6 +5,7 @@ import Sharp.Internal;
 extern Internal.entityMapping uses none;
 extern Internal.entityRow uses none;
 extern Internal.entityRowAt uses none;
+extern Internal.entityValues uses none;
 extern Internal.databaseCount uses none;
 extern Internal.databaseColumn uses none;
 
@@ -13,6 +14,8 @@ internal static class EntityCode
     internal static Any? mapping(string written) => Internal.entityMapping(written);
 
     internal static Any? row(string written, List<Any?> values) => Internal.entityRow(written, values);
+
+    internal static List<Any?>? values(string written, Object entity) => Internal.entityValues(written, entity);
 
     // The driver keeps a query's rows as one `string`, and another database gives `ListRows`.
     internal static int count(Any answer) =>

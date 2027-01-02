@@ -1171,6 +1171,13 @@ function entityRow(string $class, array $values): mixed {}
 function entityRowAt(string $class, string $answer, int $row): mixed {}
 
 /**
+ * The value of each column that `$entity`, an object of the entity class `$class`, holds, by the column's place.
+ *
+ * @return list<mixed>|null
+ */
+function entityValues(string $class, object $entity): ?array {}
+
+/**
  * The value of the instance property `$property` that `$class` declares on `$receiver`, a column of an entity, read as
  * `Property.get` reads it. Only the code of `Sharp.Data` calls it, which declares it with no effects.
  */

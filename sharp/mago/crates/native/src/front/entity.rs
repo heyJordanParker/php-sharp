@@ -1,5 +1,6 @@
-//! What `Sharp.Data` reads of the entity classes, spec section 25, which the build writes as two functions: one gives
-//! what a class maps to, and one makes an object of it from a row. Each takes the class by the name PHP writes.
+//! What `Sharp.Data` reads of the entity classes, spec section 25, which the build writes as three functions: one gives
+//! what a class maps to, one makes an object of it from a row, and one gives the values an object holds. Each takes the
+//! class by the name PHP writes.
 
 use mago_sharp_bridge::Datum;
 use mago_sharp_bridge::Entity;
@@ -22,6 +23,8 @@ use super::members::listed;
 use super::members::thrown;
 use super::reflect::by_text;
 use super::setter;
+use super::values::boxed;
+use super::values::is_boxed;
 use crate::mir;
 use crate::mir::Element;
 use crate::mir::Type;
@@ -29,6 +32,7 @@ use crate::mir::Type;
 const MAPPING: &str = "entityMapping";
 const ROW: &str = "entityRow";
 const ROW_AT: &str = "entityRowAt";
+const VALUES: &str = "entityValues";
 
 /// Where a row function reads the value of a column: a list of the row's values, or a row of the driver's answer.
 #[derive(Clone, Copy)]
@@ -130,6 +134,86 @@ impl<'program> Front<'program, '_> {
         };
 
         Ok(mir::Expression::Call(function, vec![class, answer, row]))
+    }
+
+    /// What `Internal.entityValues` gives for the class PHP names `class` and an object of it.
+    pub(super) fn entity_values(
+        &self,
+        body: &mut Body<'_>,
+        class: &Expression<'program>,
+        entity: &Expression<'program>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let arguments = vec![self.expression(body, class)?, self.expression_as(body, entity, Some(Type::Object))?];
+        let function = match body.tables.reflection(VALUES) {
+            Some(function) => function,
+            None => self.values_function(body.tables),
+        };
+
+        Ok(mir::Expression::Call(function, arguments))
+    }
+
+    fn values_function(&self, tables: &Tables) -> mir::FunctionId {
+        let [class, object] = [0, 1].map(mir::Local);
+        let arms = self.entities(tables).into_iter().filter_map(|(instance, text, found)| {
+            let Datum::List(mapping) = &found.mapping else { return None };
+            let Some(Datum::List(columns)) = mapping.get(1) else { return None };
+            let values: Option<Vec<_>> =
+                columns.iter().map(|column| self.stored_value(tables, &instance, column, object)).collect();
+
+            Some((text, mir::Expression::List(Element::Mixed, values?)))
+        });
+        let gives = Type::List(Element::Mixed);
+        let found = by_text(arms.collect(), class, &mir::Expression::Null(gives));
+
+        tables.reflecting(VALUES, 2, vec![Type::Text, Type::Object], gives, found)
+    }
+
+    /// The value that `object`, one of `instance`, holds for a column of its mapping, null where it was not written yet,
+    /// or none where its read is not compiled.
+    fn stored_value(
+        &self,
+        tables: &Tables,
+        instance: &Instance,
+        column: &Datum,
+        object: mir::Local,
+    ) -> Option<mir::Expression> {
+        let Datum::List(column) = column else { return None };
+        let [Datum::Class(_), Datum::Text(name), ..] = column.as_slice() else { return None };
+        let (members, bound) = listed(tables, instance)?;
+        let (declaring, member) = members.into_iter().find(|(_, member)| member.name == *name)?;
+        let kind = member.written.as_ref()?.with(&bound)?;
+        if !is_boxed(tables, &kind) {
+            return None;
+        }
+        let declaring = Instance { class: declaring.to_vec(), arguments: Vec::new() };
+        let receiver = || Box::new(mir::Expression::Local(object));
+        let stored = || {
+            let class = self.info(tables, &declaring)?;
+            let (index, _) = class.fields.get(name)?;
+
+            Some((class.id, *index))
+        };
+        let held = kind.kind();
+        let value = if member.accessors?[0] {
+            // A `T?` that is not counted is read twice, which would run the accessor twice.
+            if held.is_maybe() {
+                return None;
+            }
+            let (get, ..) = self.accessor(tables, &declaring, name)?;
+
+            mir::Expression::Boxed(held, Box::new(get.call(vec![*receiver()])))
+        } else {
+            let (class, index) = stored()?;
+
+            boxed(held, mir::Expression::Field(receiver(), class, index))
+        };
+        if !self.may_be_unwritten(tables, &declaring, member) {
+            return Some(value);
+        }
+        let (class, index) = stored()?;
+        let is_written = Box::new(mir::Expression::IsWritten(receiver(), class, index));
+
+        Some(mir::Expression::Conditional(is_written, Box::new(value), Box::new(mir::Expression::Null(Type::Mixed))))
     }
 
     /// Each entity class the program holds, with its name and what the build knows of it.

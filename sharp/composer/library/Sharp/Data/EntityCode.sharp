@@ -17,6 +17,10 @@ internal static class EntityCode
     internal static Any? row(string written, List<Any?> values) =>
         global.call_user_func(global.sprintf("%s::__sharpRow", written), values);
 
+    /// The value of each column an object of that class holds, as a list by its place, or null where the build writes no
+    /// code for it.
+    internal static List<Any?>? values(string written, Object entity) => null;
+
     /// How many rows an answer of `Database.answer` holds.
     internal static int count(Any answer) => EntityCode.listed(answer).count();
 

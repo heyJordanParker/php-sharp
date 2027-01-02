@@ -113,6 +113,14 @@ internal final class EntityModel
     /// Whether each value of a row is its property's value as it arrives.
     internal bool isPlain { get; }
 
+    /// The value of each column's property on the object, or null for one not written yet.
+    internal List<Any?> valuesIn(Object entity)
+    {
+        const values = this.isFamily ? null : EntityCode.values(this.read, entity);
+
+        return values ?? this.columns.map(column => column.property.isInitialized(entity) ? column.property.read(entity) : null);
+    }
+
     /// An object of the class, from the value of each column, by its place.
     internal Any? make(List<Any?> values) =>
         EntityCode.row(this.read, values) ?? throw new InvalidOperationException("A row function made no object.");

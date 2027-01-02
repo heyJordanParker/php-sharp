@@ -931,8 +931,10 @@ public class DbContext
 
     internal List<QueryText> filtersOf(Class<Any?> type, List<Object> ignored)
     {
-        const filters = this.model().filters.get(type.name()) ?? [];
-
+        const filters = this.model().filters.get(type.name());
+        if (filters == null) {
+            return [];
+        }
         const left = ignored.map(name => global.spl_object_id(name));
 
         return filters.filter(filter => !left.contains(global.spl_object_id(filter.name))).map(
@@ -1016,15 +1018,7 @@ public class DbContext
         if (answer == null || !model.defersEntries || !model.relations.isEmpty()) {
             return false;
         }
-        List<Any?> values = [];
-        for (const column of model.columns) {
-            if (!column.property.isInitialized(entry.entity)) {
-                return false;
-            }
-            values.add(column.property.read(entry.entity));
-        }
-
-        return values == DbContext.valuesAt(answer, entry.at, model.width);
+        return model.valuesIn(entry.entity) == DbContext.valuesAt(answer, entry.at, model.width);
     }
 
     private void detect(TrackedEntry entry, Dialect dialect)
@@ -1148,15 +1142,12 @@ public class DbContext
 
     private List<List<Any?>> cellsOf(EntityModel model, Object entity, Dialect dialect)
     {
+        const values = model.valuesIn(entity);
         List<List<Any?>> cells = [];
-        for (let position = 0; position < model.columns.count(); position++) {
-            const column = model.columns[position];
+        for (let position = 0; position < values.count(); position++) {
             const relation = model.relationAt[position];
-            const value =
-                relation != null
-                    ? this.keyOf(entity, relation)
-                    : column.property.isInitialized(entity) ? column.property.read(entity) : null;
-            cells.add(this.cellsOfColumn(column, value, dialect));
+            const value = relation != null ? this.keyOf(entity, relation) : values[position];
+            cells.add(this.cellsOfColumn(model.columns[position], value, dialect));
         }
 
         return cells;
@@ -1554,9 +1545,7 @@ public class DbContext
             return this.cellsOfCase(column, value, dialect);
         }
         if (column.fields.isEmpty()) {
-            const bare = column.type.isNullable() ? column.type.nonNullable() : column.type;
-
-            return [this.toCell(value, bare, dialect)];
+            return [this.toCell(value, column.type, dialect)];
         }
 
         const held = value is Object object ? object : null;
@@ -1598,7 +1587,7 @@ public class DbContext
             return DbContext.instantText(instant, dialect);
         }
 
-        return type.encode(value);
+        return (type.isNullable() ? type.nonNullable() : type).encode(value);
     }
 
     internal Any? valueOf(EntityModel model, int position, List<List<Any?>> cells)

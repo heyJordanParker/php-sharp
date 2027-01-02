@@ -715,7 +715,7 @@ fn boxed_initial(default: &Fallback, written: Option<&Written>) -> Option<mir::E
 }
 
 /// The value `field` holds, of the type `held`, as a value of any type.
-fn boxed(held: Type, field: mir::Expression) -> mir::Expression {
+pub(super) fn boxed(held: Type, field: mir::Expression) -> mir::Expression {
     match held {
         Type::Mixed => field,
         _ if held.is_maybe() => mir::Expression::Conditional(
@@ -753,7 +753,7 @@ fn refused_access(
 
 /// Whether a value of the type `kind` is held as a value of any type: a built-in type, an object of a class, or one of
 /// them or null.
-fn is_boxed(tables: &Tables, kind: &Concrete) -> bool {
+pub(super) fn is_boxed(tables: &Tables, kind: &Concrete) -> bool {
     match kind {
         Concrete::Value(_) => true,
         Concrete::Object(instance) => {
