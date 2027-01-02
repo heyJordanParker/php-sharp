@@ -5802,6 +5802,11 @@ impl<'program> Front<'program> {
         {
             return Ok((made, Some((Type::Mixed, None))));
         }
+        if let Expression::Call(Call::Method(call)) = expression
+            && let Some(made) = self.closure_method(body, call)?
+        {
+            return Ok((made, Some((Type::Mixed, None))));
+        }
         if let Some(called) = self.foreign_static(body, expression)? {
             return Ok(called);
         }

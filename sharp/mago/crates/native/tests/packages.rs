@@ -2160,3 +2160,72 @@ final class Main
 
     Ok(())
 }
+
+#[test]
+fn a_closure_the_call_writes_is_bound_to_an_object() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+class Vault
+{
+    private int $secret = 7;
+    /** @var list<int> */
+    protected array $seen = [];
+
+    public function shown(): string
+    {
+        return $this->secret . json_encode($this->seen);
+    }
+}
+
+final class Named extends Vault
+{
+    public string $name = 'deep';
+}
+
+final class Main
+{
+    private int $own = 1;
+
+    private function read(Vault $vault): string
+    {
+        $plus = Closure::bind(fn (int $more): int => $this->secret + $more, $vault, Vault::class);
+        $grow = (function (int $seen): int {
+            $this->seen[] = $seen;
+            $this->secret++;
+
+            return $this->secret;
+        })->bindTo($vault, Vault::class);
+        $called = (function (string $end): string {
+            return $this->secret . $end;
+        })->call($vault, 'z');
+
+        return implode(',', [$plus(3), $grow(4), $called, $this->own]);
+    }
+
+    private static function secret(mixed $held): mixed
+    {
+        return (fn (): int => $this->secret)->bindTo($held, Vault::class)();
+    }
+
+    public static function run(): int
+    {
+        $vault = new Vault();
+        echo (new self())->read($vault), ' ', $vault->shown(), "\n";
+        $named = new Named();
+        Closure::bind(function (): void {
+            $this->name .= 'er';
+        }, $named, $named)();
+        echo $named->name, ' ', self::secret($named), "\n";
+
+        return 0;
+    }
+}
+"#;
+
+    assert_eq!(
+        printed(&[("Main.php", source)])?,
+        "10,8,7z,1 8[4]
+deeper 7\n"
+    );
+
+    Ok(())
+}
