@@ -3,7 +3,6 @@
 use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 
-use foldhash::HashMap;
 use serde::Serialize;
 use serde::Serializer;
 use serde::ser::Error as _;
@@ -21,6 +20,7 @@ use crate::mixed::Mixed;
 use crate::mixed::key_of;
 use crate::names::Words;
 use crate::parse;
+use crate::seeded::HashMap;
 use crate::value::Key;
 use crate::value::Keyed;
 use crate::value::Slot;

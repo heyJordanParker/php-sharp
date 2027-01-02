@@ -11,7 +11,12 @@ typedef long ssize_t;
 typedef long off_t;
 typedef long long time_t;
 typedef long suseconds_t;
+typedef unsigned short u_short;
 typedef struct FILE FILE;
+
+#define PATH_MAX 4096
+#define ARG_MAX 131072
+#define SSIZE_MAX LONG_MAX
 
 struct timeval {
   time_t tv_sec;
@@ -87,6 +92,7 @@ char *strrchr(const char *text, int byte);
 char *strstr(const char *text, const char *part);
 char *strcpy(char *restrict to, const char *restrict from);
 char *strncpy(char *restrict to, const char *restrict from, size_t most);
+size_t strlcpy(char *restrict to, const char *restrict from, size_t room);
 char *strcat(char *restrict to, const char *restrict from);
 char *strdup(const char *text);
 char *strndup(const char *text, size_t most);
@@ -97,6 +103,7 @@ char *strerror(int code);
 int isalpha(int letter);
 int isdigit(int letter);
 int isalnum(int letter);
+int isblank(int letter);
 int isspace(int letter);
 int isupper(int letter);
 int islower(int letter);

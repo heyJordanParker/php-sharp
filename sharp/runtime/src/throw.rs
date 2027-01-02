@@ -316,7 +316,7 @@ pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
     // SAFETY: the caller's contract above.
     let report = unsafe { report(exception) };
     crate::handlers::sharp_shutdown();
-    crate::console::end(&["error: ", &report].concat());
+    crate::console::end(&[b"error: ".as_slice(), &report].concat());
 }
 
 /// The class, message and place of `exception`, as the report of one no code catches gives them.
@@ -329,22 +329,20 @@ pub unsafe fn describe(exception: &value::Reference) -> String {
     // SAFETY: the caller's contract above.
     let exception = unsafe { &*exception.object().cast::<Exception>() };
     // SAFETY: the caller's contract above.
-    unsafe { report(exception) }
+    String::from_utf8_lossy(&unsafe { report(exception) }).into_owned()
 }
 
 /// # Safety
 ///
 /// `exception`'s name and file point at their bytes, and its message is a `string`.
-unsafe fn report(exception: &Exception) -> String {
+unsafe fn report(exception: &Exception) -> Vec<u8> {
     // SAFETY: the caller's contract above.
-    let name = unsafe { exception.name.read() };
-    let message = String::from_utf8_lossy(&exception.message);
+    let name = unsafe { exception.name.bytes() };
     // SAFETY: the caller's contract above.
-    let file = unsafe { exception.file.read() };
-    let mut line = Vec::new();
-    value::push_int(&mut line, exception.line);
+    let file = unsafe { exception.file.bytes() };
+    let mut line = itoa::Buffer::new();
 
-    [&*name, ": ", &*message, "\n  at ", &*file, ":", &*String::from_utf8_lossy(&line)].concat()
+    [name, b": ", &exception.message, b"\n  at ", file, b":", line.format(exception.line).as_bytes()].concat()
 }
 
 /// Gives an exception with no place of its own the file and line of a call it left.
@@ -365,5 +363,5 @@ pub unsafe extern "C" fn sharp_thrown_at(exception: *mut Exception, file: *const
 /// Ends the process when it has no memory left, which no code catches.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_out_of_memory() -> ! {
-    crate::console::end("error: the program is out of memory");
+    crate::console::end(b"error: the program is out of memory");
 }

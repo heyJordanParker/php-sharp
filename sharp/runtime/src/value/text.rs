@@ -16,13 +16,10 @@ use std::ops::Deref;
 use std::ops::Range;
 use std::ptr::NonNull;
 use std::ptr::null_mut;
-use std::sync::LazyLock;
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
-
-use memchr::memmem;
 
 use super::Body;
 use super::Header;
@@ -37,18 +34,11 @@ use crate::heap::has_room;
 use crate::heap::sharp_allocate;
 use crate::heap::sharp_free;
 use crate::layout::Layout;
+use crate::search;
 use crate::string::are_same;
 use crate::string::find_byte;
 use crate::string::ordered;
 use crate::string::str_contains;
-
-/// What hashes a `string` key, seeded once for the process.
-static TEXT_HASHER: LazyLock<(foldhash::fast::RandomState, [u64; 3])> = LazyLock::new(|| {
-    let hasher = foldhash::fast::RandomState::default();
-    let seeds = [1u64, 2, 3].map(|seed| hasher.hash_one(seed) | 1);
-
-    (hasher, seeds)
-});
 
 /// The bits of a text's word that say how many bytes it has, 32 GB at most.
 const LENGTH: u64 = (1 << 35) - 1;
@@ -191,7 +181,7 @@ fn fitting(length: usize) -> u64 {
 #[cold]
 #[inline(never)]
 fn too_long(length: usize) -> ! {
-    crate::console::end(&format!("error: a string holds {LENGTH} bytes at most, and this one has {length}"))
+    crate::console::end(format!("error: a string holds {LENGTH} bytes at most, and this one has {length}").as_bytes())
 }
 
 pub const STRING: Layout = Layout {
@@ -399,7 +389,7 @@ unsafe fn write_words(bytes: &[u8], to: *mut u8) {
 
 /// The two halves of the product, one over the other, which every bit of both numbers changes.
 #[inline(always)]
-const fn folded(one: u64, other: u64) -> u64 {
+pub(crate) const fn folded(one: u64, other: u64) -> u64 {
     let product = one as u128 * other as u128;
 
     product as u64 ^ (product >> 64) as u64
@@ -415,29 +405,67 @@ struct One {
     word: [u8; 8],
 }
 
-struct Ones([One; 256]);
-
-// SAFETY: compiled code and `Header::count` leave the count of a lasting object alone while threads share it.
-unsafe impl Sync for Ones {}
-
-static ONES: Ones = Ones({
-    let mut ones = [const { MaybeUninit::<One>::uninit() }; 256];
-    let mut byte = 0;
-    while byte < ones.len() {
+impl One {
+    const fn of(byte: u8) -> Self {
         let known = if byte < 128 { UTF8_ASCII } else { UTF8_INVALID };
-        ones[byte].write(One {
+
+        Self {
             object: Object {
                 header: Header { holders: AtomicI64::new(1 << 62), table: Cell::new(&WHOLE) },
                 body: Bytes { word: AtomicU64::new(1 | known) },
             },
-            word: [byte as u8, 0, 0, 0, 0, 0, 0, 0],
-        });
+            word: [byte, 0, 0, 0, 0, 0, 0, 0],
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct Ones([One; 256]);
+
+// SAFETY: compiled code and `Header::count` leave the count of a lasting object alone while threads share it.
+#[cfg(not(target_arch = "wasm32"))]
+unsafe impl Sync for Ones {}
+
+#[cfg(not(target_arch = "wasm32"))]
+static ONES: Ones = Ones({
+    let mut ones = [const { MaybeUninit::<One>::uninit() }; 256];
+    let mut byte = 0;
+    while byte < ones.len() {
+        ones[byte].write(One::of(byte as u8));
         byte += 1;
     }
 
     // SAFETY: each was written above.
     unsafe { std::mem::transmute::<[MaybeUninit<One>; 256], [One; 256]>(ones) }
 });
+
+/// The same in a module, which would hold all of them in its file. Each is zeros until it is first asked for.
+#[cfg(target_arch = "wasm32")]
+struct Ones(std::cell::UnsafeCell<[MaybeUninit<One>; 256]>);
+
+// SAFETY: a module runs one thread.
+#[cfg(target_arch = "wasm32")]
+unsafe impl Sync for Ones {}
+
+#[cfg(target_arch = "wasm32")]
+static ONES: Ones = Ones(std::cell::UnsafeCell::new([const { MaybeUninit::zeroed() }; 256]));
+
+fn one_of(byte: u8) -> NonNull<Header> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return NonNull::from(&ONES.0[usize::from(byte)].object).cast();
+    #[cfg(target_arch = "wasm32")]
+    {
+        // SAFETY: the list has a place for each byte.
+        let place = unsafe { NonNull::new_unchecked(ONES.0.get()).cast::<One>().add(usize::from(byte)) };
+        // SAFETY: the count starts the text, and is 0 until it is written.
+        if unsafe { place.cast::<u64>().read() } == 0 {
+            // SAFETY: the place has room for it, and nothing holds the text yet.
+            unsafe { place.write(One::of(byte)) };
+        }
+
+        place.cast()
+    }
+}
 
 impl Text {
     /// The text of the byte alone.
@@ -449,7 +477,7 @@ impl Text {
 
     #[inline]
     fn lent_byte(byte: u8) -> Self {
-        Self(Reference(NonNull::from(&ONES.0[usize::from(byte)].object).cast()))
+        Self(Reference(one_of(byte)))
     }
 
     #[must_use]
@@ -951,7 +979,7 @@ impl Text {
     #[inline]
     fn hashed(&self) -> u64 {
         let bytes: &[u8] = self;
-        let (hasher, [first, second, third]) = &*TEXT_HASHER;
+        let (hasher, [first, second, third]) = crate::seeded::texts();
         if bytes.len() > 16 {
             return hasher.hash_one(bytes);
         }
@@ -967,7 +995,7 @@ impl Text {
             [padded(low), padded(high)]
         };
 
-        folded(folded(low ^ first, high ^ second) ^ bytes.len() as u64, *third)
+        folded(folded(low ^ first, high ^ second) ^ bytes.len() as u64, third)
     }
 
     /// The first eight bytes as one number, which orders two texts as their first bytes do. A shorter text has zeros after
@@ -1616,7 +1644,7 @@ pub extern "C" fn sharp_text_until(text: ManuallyDrop<Text>, delimiter: Manually
     let end = match &**delimiter {
         &[byte] => find_byte(&text, start, byte),
         delimiter => {
-            text.get(start..).and_then(|rest| memmem::find(rest, delimiter)).map_or(text.len(), |at| start + at)
+            text.get(start..).and_then(|rest| search::find(rest, delimiter)).map_or(text.len(), |at| start + at)
         }
     };
 

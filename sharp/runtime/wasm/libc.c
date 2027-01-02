@@ -62,6 +62,7 @@ int isalpha(int letter) { return ((unsigned)letter | 32) - 'a' < 26; }
 int isdigit(int letter) { return (unsigned)letter - '0' < 10; }
 int isalnum(int letter) { return isalpha(letter) || isdigit(letter); }
 int isxdigit(int letter) { return isdigit(letter) || ((unsigned)letter | 32) - 'a' < 6; }
+int isblank(int letter) { return letter == ' ' || letter == '\t'; }
 int isspace(int letter) { return letter == ' ' || (unsigned)letter - '\t' < 5; }
 int isprint(int letter) { return (unsigned)letter - 0x20 < 0x5f; }
 int isgraph(int letter) { return (unsigned)letter - 0x21 < 0x5e; }
@@ -98,6 +99,21 @@ char *strncpy(char *restrict to, const char *restrict from, size_t most) {
   for (; at < most && from[at]; at++) to[at] = from[at];
   memset(to + at, 0, most - at);
   return to;
+}
+
+size_t strnlen(const char *text, size_t most) {
+  const char *end = memchr(text, 0, most);
+  return end ? (size_t)(end - text) : most;
+}
+
+size_t strlcpy(char *restrict to, const char *restrict from, size_t room) {
+  size_t length = strlen(from);
+  if (room) {
+    size_t held = length < room ? length : room - 1;
+    memcpy(to, from, held);
+    to[held] = 0;
+  }
+  return length;
 }
 
 size_t strcspn(const char *text, const char *of) {

@@ -3,7 +3,6 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::ffi::CStr;
 use std::ffi::c_int;
@@ -12,11 +11,11 @@ use std::ptr::null;
 use std::ptr::null_mut;
 use std::rc::Rc;
 
-use foldhash::fast::RandomState;
-
 use crate::Warn;
 use crate::ctype::is_alnum;
 use crate::ctype::is_space;
+use crate::seeded::HashMap;
+use crate::seeded::RandomState;
 use crate::value::Chars;
 
 /// GCC's `__clear_cache`, which PCRE2's JIT calls once it has written code. No library a native program links on

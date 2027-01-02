@@ -111,16 +111,17 @@ fn main() {
     hashes();
     dates();
     optional();
+    globbing();
     if is_module() {
         rows();
         println!("cargo::rerun-if-changed=wasm/libc.c");
-        part().file("wasm/libc.c").flag("-fno-builtin").compile("sharp_libc");
+        println!("cargo::rerun-if-changed=wasm/glob.c");
+        part().file("wasm/libc.c").file("wasm/glob.c").flag("-fno-builtin").compile("sharp_libc");
         return;
     }
     memory();
     handles();
     fibers();
-    globbing();
     icu();
     curl();
 }
@@ -474,9 +475,9 @@ fn globbing() {
     println!("cargo::rerun-if-changed=../../main/php_glob.c");
     println!("cargo::rerun-if-changed=../../main/php_glob.h");
     println!("cargo::rerun-if-changed=src/engine");
-    let mut build = cc::Build::new();
+    let mut build = part();
     build.include("src/engine").warnings(false).flag("-include").flag("src/engine/engine.h");
-    build.define("php_glob", "sharp_php_glob").define("php_globfree", "sharp_php_globfree");
+    build.define("php_glob", "sharp_engine_glob").define("php_globfree", "sharp_engine_globfree");
     build.file("../../main/php_glob.c").compile("sharp_glob");
 }
 

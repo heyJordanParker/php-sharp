@@ -2,6 +2,7 @@
 //! the runtime calls. [`host`] is all a module imports, and a program that needs none of one of them imports it not.
 
 pub(crate) mod drops;
+pub(crate) mod fs;
 mod generator;
 mod module;
 pub(crate) mod named;
@@ -196,7 +197,7 @@ unsafe extern "C" fn sharp_read_number(text: *const u8, length: usize) -> f64 {
     // SAFETY: the caller's contract above.
     let digits = unsafe { std::slice::from_raw_parts(text, length) };
 
-    std::str::from_utf8(digits).ok().and_then(|digits| digits.parse().ok()).unwrap_or(0.0)
+    std::str::from_utf8(digits).ok().and_then(crate::digits::read).unwrap_or(0.0)
 }
 
 /// The numbers objects gave back, as handles.c lays them out. A module runs one thread, so they are no thread's own.

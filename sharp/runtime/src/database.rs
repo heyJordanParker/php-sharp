@@ -101,7 +101,7 @@ fn event_loop() -> Handle {
             own.get_or_insert_with(|| {
                 let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
                 let Ok(runtime) = runtime else {
-                    crate::console::end("error: the database driver cannot start its event loop");
+                    crate::console::end(b"error: the database driver cannot start its event loop");
                 };
 
                 runtime

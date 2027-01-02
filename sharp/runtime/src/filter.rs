@@ -132,7 +132,7 @@ pub fn float(text: &[u8], flags: i64, decimal: u8, thousands: &[u8]) -> Option<f
     if at != text.len() {
         return None;
     }
-    let value: f64 = number.parse().ok()?;
+    let value: f64 = crate::digits::read(&number)?;
     let underflowed = value == 0.0 && number.len() > 1 && number.bytes().any(|byte| matches!(byte, b'1'..=b'9'));
 
     (value.is_finite() && !underflowed).then_some(value)

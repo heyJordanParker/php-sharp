@@ -76,3 +76,15 @@ pub fn usleep(microseconds: i64) -> Result<(), ValueError> {
 
     Ok(())
 }
+
+/// PHP's `gethostname`, which the environment says, as a shell's does.
+#[must_use]
+pub fn gethostname() -> Option<Vec<u8>> {
+    Some(getenv(b"HOSTNAME").unwrap_or_else(|| b"localhost".to_vec()))
+}
+
+/// `Internal.processorCount`: a module runs on one.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_processor_count() -> i64 {
+    1
+}

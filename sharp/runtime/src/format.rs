@@ -6,6 +6,7 @@ use memchr::memchr;
 
 use crate::Scalar;
 use crate::Warn;
+use crate::digits;
 use crate::number::float_text;
 
 /// A value a conversion takes, read as the conversion asks.
@@ -222,10 +223,15 @@ fn float(
         b'e' | b'E' | b'f' | b'F' => {
             let precision = precision.unwrap_or(6);
             if matches!(conversion, b'f' | b'F') {
-                format!("{:.precision$}", value.abs()).into_bytes()
+                let mut written = Vec::new();
+                let _ = digits::fixed(&mut written, value.abs(), precision);
+
+                written
             } else {
                 // Rust writes `1.5e3`, and PHP `1.5e+3`.
-                let written = format!("{:.precision$e}", value.abs());
+                let mut written = Vec::new();
+                let _ = digits::scientific(&mut written, value.abs(), precision);
+                let written = String::from_utf8_lossy(&written);
                 let (digits, exponent) = written.split_once('e').unwrap_or((&written, "0"));
                 let sign = if exponent.starts_with('-') { "" } else { "+" };
 

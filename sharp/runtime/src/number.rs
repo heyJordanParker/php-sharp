@@ -1,7 +1,5 @@
 //! ext/standard/type.c's `intval`, on a string, `is_numeric` and `strval`, with the casts of zend_operators.c they run.
 
-use std::io::Write;
-
 use crate::Scalar;
 use crate::Warn;
 
@@ -48,7 +46,9 @@ impl Scalar<'_> {
             Scalar::Bool(value) => f64::from(u8::from(value)),
             Scalar::Int(value) => value as f64,
             Scalar::Float(value) => value,
-            Scalar::String(text) => numeric_prefix(text).map_or(0.0, |(number, _)| number.parse().unwrap_or(0.0)),
+            Scalar::String(text) => {
+                numeric_prefix(text).map_or(0.0, |(number, _)| crate::digits::read(number).unwrap_or(0.0))
+            }
         }
     }
 }
@@ -108,29 +108,38 @@ fn exact_digits(value: f64, precision: usize) -> Option<(u64, i32)> {
     Some((u64::try_from(digits).ok()?, exponent))
 }
 
-/// The digits of `value` as Rust's formatter writes them, moved together in `written`, with where they start and end
-/// and the decimal exponent.
-fn written_digits(value: f64, precision: Option<usize>, written: &mut [u8; 64]) -> (usize, usize, i32) {
-    // Rust writes `d.ddde-7`, which is read back as its digits and the exponent.
-    let mut rest = &mut written[..];
-    let fits = match precision {
-        Some(precision) => write!(rest, "{:.*e}", precision - 1, value.abs()),
-        None => write!(rest, "{:e}", value.abs()),
-    };
-    debug_assert!(fits.is_ok(), "53 digits and an exponent fit");
-    let length = 64 - rest.len();
-    // An exponent takes five bytes at most, so its `e` is found from the end.
-    let e = written[..length].iter().rposition(|&byte| byte == b'e').unwrap_or(length);
-    let negative = written.get(e + 1) == Some(&b'-');
-    let exponent = written[e..length].iter().skip(1).filter(|byte| byte.is_ascii_digit());
-    let exponent = exponent.fold(0, |exponent, digit| exponent * 10 + i32::from(digit - b'0'));
-    // The first digit moves over the `.`, so the digits lie together.
-    let start = usize::from(written[1] == b'.');
-    if start == 1 {
-        written[1] = written[0];
+/// The fewest digits that read back as `value`, which is finite, and its decimal exponent. Of two such numbers as close
+/// to it, the even one is taken, as zend_dtoa takes it and Rust's formatter does not.
+pub(crate) fn shortest_digits(value: f64) -> (Vec<u8>, i32) {
+    let mut buffer = zmij::Buffer::new();
+    let written = buffer.format_finite(value.abs());
+    let (written, exponent) = written.split_once('e').unwrap_or((written, "0"));
+    let point = written.find('.').unwrap_or(written.len()) as i32;
+    let mut digits: Vec<u8> = written.bytes().filter(|&byte| byte != b'.').collect();
+    let zeros = digits.iter().take_while(|&&digit| digit == b'0').count().min(digits.len() - 1);
+    digits.drain(..zeros);
+    while digits.len() > 1 && digits.last() == Some(&b'0') {
+        digits.pop();
+    }
+    if digits == b"0" {
+        return (digits, 0);
     }
 
-    (start, e, if negative { -exponent } else { exponent })
+    (digits, exponent.parse::<i32>().unwrap_or_default() + point - zeros as i32 - 1)
+}
+
+/// The `precision` digits of `value`, rounded half to even, and its decimal exponent.
+fn written_digits(value: f64, precision: usize) -> (Vec<u8>, i32) {
+    let mut written = Vec::with_capacity(precision + 8);
+    // It writes `d.ddde-7`, which is read back as its digits and the exponent.
+    let _ = crate::digits::scientific(&mut written, value.abs(), precision - 1);
+    let e = written.iter().rposition(|&byte| byte == b'e').unwrap_or(written.len());
+    let exponent = std::str::from_utf8(written.get(e + 1..).unwrap_or_default()).unwrap_or_default();
+    let exponent = exponent.parse().unwrap_or_default();
+    written.truncate(e);
+    written.retain(|&byte| byte != b'.');
+
+    (written, exponent)
 }
 
 /// zend_gcvt: `value` in `precision` digits, or in the fewest that read back as it.
@@ -141,27 +150,24 @@ pub(crate) fn float_text(value: f64, precision: Option<usize>) -> Vec<u8> {
     if value.is_infinite() {
         return if value < 0.0 { &b"-INF"[..] } else { b"INF" }.to_vec();
     }
-    let mut written = [0; 64];
-    let exact = precision.and_then(|precision| exact_digits(value, precision));
-    let (start, mut end, exponent) = match exact {
-        Some((digits, exponent)) => {
-            let mut buffer = itoa::Buffer::new();
-            let digits = buffer.format(digits).as_bytes();
-            written[..digits.len()].copy_from_slice(digits);
-            (0, digits.len(), exponent)
-        }
-        None => written_digits(value, precision, &mut written),
+    let (written, exponent) = match precision {
+        None => shortest_digits(value),
+        Some(precision) => match exact_digits(value, precision) {
+            Some((digits, exponent)) => (itoa::Buffer::new().format(digits).as_bytes().to_vec(), exponent),
+            None => written_digits(value, precision),
+        },
     };
+    let mut count = written.len();
     // zend_dtoa keeps the zeros of a tie it rounds down, which at 14 digits only an integer of 15 digits has.
     let magnitude = value.abs();
     let whole = magnitude as u64;
     let fifteen_digits = (100_000_000_000_000..1_000_000_000_000_000).contains(&whole) && magnitude.fract() == 0.0;
     // A last digit of five after an even one is the tie that rounds down.
     let keeps_zeros = precision == Some(14) && fifteen_digits && whole % 20 == 5;
-    while !keeps_zeros && end > start + 1 && written[end - 1] == b'0' {
-        end -= 1;
+    while !keeps_zeros && count > 1 && written[count - 1] == b'0' {
+        count -= 1;
     }
-    let (digits, count) = (&written[start..end], end - start);
+    let digits = &written[..count];
     // Where the decimal point is, counted from the first digit.
     let point = exponent + 1;
     let mut text = Vec::with_capacity(32);
@@ -248,9 +254,9 @@ fn leading_number(text: &[u8]) -> i64 {
         return whole;
     }
 
-    match number.parse::<f64>() {
+    match crate::digits::read(number) {
         // `as` gives the nearest int, as zend_dval_to_lval_cap does.
-        Ok(number) if number.is_finite() => number as i64,
+        Some(number) if number.is_finite() => number as i64,
         _ => 0,
     }
 }

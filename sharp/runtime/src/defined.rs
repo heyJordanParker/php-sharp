@@ -1,7 +1,6 @@
 //! The constants a program reads by name: those it defines while it runs, and those of PHP and its extensions.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 
 use crate::compiled;
 use crate::constants;
@@ -14,6 +13,7 @@ use crate::names::ClassConstant;
 use crate::names::Visibility;
 use crate::names::Words;
 use crate::resource::Resource;
+use crate::seeded::HashMap;
 use crate::stream;
 use crate::value::Slot;
 use crate::value::Text;

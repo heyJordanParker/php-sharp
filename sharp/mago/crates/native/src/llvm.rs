@@ -150,7 +150,7 @@ mod web;
 pub use bitcode::split;
 pub use layouts::Measured;
 pub use layouts::measured;
-pub use wasm::javascript;
+pub use wasm::finish_module;
 pub use wasm::write_module;
 
 /// Why a program can't be written: what LLVM refuses, or what the front end should not have written.
@@ -484,13 +484,15 @@ impl<'context> Declarations<'context> {
         Declarations { builder: context.create_builder(), chunks: Vec::new(), calls: DECLARATIONS }
     }
 
-    /// Calls `function`, in a new function of its own once the last one holds `DECLARATIONS` calls.
+    /// Calls `function`, in a new function of its own once the last one holds `DECLARATIONS` calls. A module leaves the
+    /// call out where nothing else of it holds the table `kept_by` names.
     fn call(
         &mut self,
         context: &'context Context,
         module: &Module<'context>,
         function: FunctionValue<'context>,
         arguments: &[BasicMetadataValueEnum<'context>],
+        kept_by: Option<&str>,
     ) -> Result<(), BuilderError> {
         if self.calls == DECLARATIONS {
             if !self.chunks.is_empty() {
@@ -507,7 +509,10 @@ impl<'context> Declarations<'context> {
             self.chunks.push(chunk);
             self.calls = 0;
         }
-        self.builder.build_call(function, arguments, "")?;
+        let call = self.builder.build_call(function, arguments, "")?;
+        if let Some(table) = kept_by {
+            call.add_attribute(AttributeLoc::Function, context.create_string_attribute(wasm::KEPT_BY, table));
+        }
         self.calls += 1;
 
         Ok(())
@@ -602,7 +607,10 @@ fn emit<'context>(
             None,
         ),
     };
-    let wrappers = declared::wrappers(program);
+    let mut wrappers = declared::wrappers(program);
+    if wasm::is_target(module) {
+        wasm::keep_named(program, &mut wrappers);
+    }
     let readers: Vec<_> = (0..program.classes.len()).map(|class| declared::readers(program, class)).collect();
     let destructs = program.classes.iter().any(|class| class.destructs);
     let counting = Counting::new(context, module, &runtime, program.acyclic, destructs, (false, settings.is_some()))?;
@@ -851,11 +859,23 @@ fn emit<'context>(
         let two = [pointer.into(), pointer.into()];
         let declare_interfaces = module.add_function("sharp_declare_interfaces", nothing.fn_type(&two, false), None);
         let declare_uses = module.add_function("sharp_declare_uses", nothing.fn_type(&two, false), None);
+        // The table of a class whose names only its objects need, by what its functions and its own name start with.
+        let mut tables: HashMap<&[u8], String> = HashMap::default();
+        if wasm::is_target(module) {
+            for class in wasm::kept_by_tables(program) {
+                let table = classes[class].table.get_name().to_string_lossy().into_owned();
+                let name = &program.classes[class].name;
+                tables.insert(wasm::short(name), table.clone());
+                tables.insert(name, table);
+            }
+        }
+        let kept_by = |class: &[u8]| tables.get(class).map(String::as_str);
         for (index, (class, layout)) in program.classes.iter().zip(&classes).enumerate() {
             let name = names.literal(&class.name);
+            let table = kept_by(&class.name);
             if class.interface {
                 let above = names.literal(&class.above.join(&b'|'));
-                declaring.call(context, module, declare_interfaces, &[name.into(), above.into()])?;
+                declaring.call(context, module, declare_interfaces, &[name.into(), above.into()], None)?;
                 continue;
             }
             let builder_of = by_class.get(class.spelled()).map(|at| &methods[*at]);
@@ -864,10 +884,10 @@ fn emit<'context>(
             let above = names.literal(&class.above.join(&b'|'));
             let none = pointer.const_null().into();
             let arguments = [name.into(), layout.table.into(), make.into(), none, parent.into(), above.into()];
-            declaring.call(context, module, declare_class, &arguments)?;
+            declaring.call(context, module, declare_class, &arguments, table)?;
             for (used, traits) in &class.uses {
                 let arguments = [names.literal(used).into(), names.literal(&traits.join(&b'|')).into()];
-                declaring.call(context, module, declare_uses, &arguments)?;
+                declaring.call(context, module, declare_uses, &arguments, table)?;
             }
             let mut fields = Vec::new();
             for (at, reader) in &readers[index] {
@@ -917,10 +937,11 @@ fn emit<'context>(
                 global.set_linkage(Linkage::Private);
                 let count = integer.const_int(fields.len() as u64, false);
                 let arguments = [name.into(), global.as_pointer_value().into(), count.into()];
-                declaring.call(context, module, declare_fields, &arguments)?;
+                declaring.call(context, module, declare_fields, &arguments, table)?;
             }
         }
         for class in &program.classes {
+            let table = kept_by(&class.name);
             for (method, function) in &class.inherited {
                 let found = by_place.get(&function.0).map(|at| &methods[*at]);
                 let Some((wrapper, called)) = found else {
@@ -937,7 +958,7 @@ fn emit<'context>(
                         (*called).into(),
                         pointer.const_null().into(),
                     ];
-                    declaring.call(context, module, declare_constant, &arguments)?;
+                    declaring.call(context, module, declare_constant, &arguments, table)?;
                     continue;
                 }
                 let (class, method) = (names.literal(&class.name), names.literal(method));
@@ -949,13 +970,13 @@ fn emit<'context>(
                     shape(function.0).into(),
                     names.literal(&wrapper.class).into(),
                 ];
-                declaring.call(context, module, declare_method, &arguments)?;
+                declaring.call(context, module, declare_method, &arguments, table)?;
             }
         }
         // A text the program runs lets go of what it holds as its statements end only where a class has a destructor.
         if program.classes.iter().any(|class| class.destructs) {
             let declare = module.add_function("sharp_declare_destructors", nothing.fn_type(&[], false), None);
-            declaring.call(context, module, declare, &[])?;
+            declaring.call(context, module, declare, &[], None)?;
         }
         let three_pointers = [pointer.into(); 3];
         let declare_function = nothing.fn_type(&three_pointers, false);
@@ -963,14 +984,21 @@ fn emit<'context>(
         let declare_signature = nothing.fn_type(&three_pointers, false);
         let declare_signature = module.add_function("sharp_declare_signature", declare_signature, None);
         for (wrapper, called) in methods {
+            let table = kept_by(&wrapper.class);
             if let Some(signature) = &wrapper.signature {
                 let parts = [wrapper.class.as_slice(), &wrapper.method, signature];
-                declaring.call(context, module, declare_signature, &parts.map(|part| names.literal(part).into()))?;
+                declaring.call(
+                    context,
+                    module,
+                    declare_signature,
+                    &parts.map(|part| names.literal(part).into()),
+                    table,
+                )?;
             }
             if wrapper.class.is_empty() {
                 let name = names.literal(&wrapper.method);
                 let arguments = [name.into(), called.into(), pointer.const_null().into()];
-                declaring.call(context, module, declare_function, &arguments)?;
+                declaring.call(context, module, declare_function, &arguments, None)?;
                 continue;
             }
             if let [mir::CONSTANT, held, name @ ..] = wrapper.method.as_slice() {
@@ -984,7 +1012,7 @@ fn emit<'context>(
                     called.into(),
                     pointer.const_null().into(),
                 ];
-                declaring.call(context, module, declare_constant, &arguments)?;
+                declaring.call(context, module, declare_constant, &arguments, table)?;
                 continue;
             }
             let (class, method) = (names.literal(&wrapper.class), names.literal(&wrapper.method));
@@ -996,7 +1024,7 @@ fn emit<'context>(
                 shape(wrapper.place).into(),
                 class.into(),
             ];
-            declaring.call(context, module, declare_method, &arguments)?;
+            declaring.call(context, module, declare_method, &arguments, table)?;
         }
         // A class of a file that does more than declare is declared when its first use runs the file.
         // Such a class's name ends in the file, after its second mark.
@@ -1006,7 +1034,7 @@ fn emit<'context>(
             let require = module
                 .get_function("sharp_require")
                 .unwrap_or_else(|| module.add_function("sharp_require", nothing.fn_type(&[], false), None));
-            declaring.call(context, module, load, &[require.as_global_value().as_pointer_value().into()])?;
+            declaring.call(context, module, load, &[require.as_global_value().as_pointer_value().into()], None)?;
         }
         declaring.finish(context, constructor)?;
         names_declared = Some(constructor);

@@ -20,14 +20,13 @@ use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
-use hashbrown::HashMap;
-
 #[cfg(target_arch = "wasm32")]
 use crate::clock::Instant;
 use crate::hook::Hook;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::parallel;
+use crate::seeded::HashMap;
 use crate::value;
 use crate::value::Header;
 use crate::value::Key;
@@ -131,7 +130,7 @@ thread_local! {
     static COLLECTED: Cell<i64> = const { Cell::new(0) };
     static SPENT: Cell<Duration> = const { Cell::new(Duration::ZERO) };
     /// The paused bodies whose release runs a `finally`, each with when it paused and what closes it.
-    static PAUSED: RefCell<HashMap<NonNull<Header>, (u64, Close)>> = RefCell::new(HashMap::new());
+    static PAUSED: RefCell<HashMap<NonNull<Header>, (u64, Close)>> = RefCell::default();
     static PAUSES: Cell<u64> = const { Cell::new(0) };
     /// What a `finally` threw as a body was closed, until the program's next statement throws it on.
     static PENDING: Cell<Option<Reference>> = const { Cell::new(None) };

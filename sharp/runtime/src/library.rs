@@ -43,7 +43,6 @@ mod reads;
 #[cfg(not(target_arch = "wasm32"))]
 mod signals;
 mod standard;
-#[cfg(not(target_arch = "wasm32"))]
 mod system;
 pub(crate) mod traces;
 mod writers;
@@ -56,9 +55,7 @@ mod absent;
 #[path = "wasm/rows.rs"]
 mod rows;
 #[cfg(target_arch = "wasm32")]
-use self::{
-    absent as contexts, absent as curl, absent as intl, absent as openssl, absent as signals, absent as system,
-};
+use self::{absent as contexts, absent as curl, absent as intl, absent as openssl, absent as signals};
 
 pub(crate) use reads::json_decoded;
 pub(crate) use reads::parsed_url;
@@ -112,7 +109,6 @@ use crate::ctype;
 use crate::cycles;
 use crate::date;
 use crate::defined;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::file;
 use crate::format;
 use crate::format::FormatError;
@@ -462,38 +458,30 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(Mixed::text(string::basename(&bytes(at(a, 0)), &optional(a, 1).unwrap_or_default())))
     }),
     ("bindec(string $binary_string)", |a| Ok(scalar(math::bindec(&bytes(at(a, 0)), &mut names::warn)))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("chdir(path $directory)", |a| Ok(Mixed::Bool(file::chdir(&bytes(at(a, 0)))))),
     ("dirname(string $path, int $levels=)", |a| {
         let levels = a.get(1).map_or(1, int);
         string::dirname(&bytes(at(a, 0)), levels).map(Mixed::text).map_err(value_error)
     }),
     ("error_reporting(?int $error_level=)", |a| Ok(Mixed::Int(ini::error_reporting(given(a, 0).map(int))))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("file(opened $filename, int $flags=, $context=)", |a| {
         let lines = file::file(&bytes(at(a, 0)), a.get(1).map_or(0, int), &mut names::warn).map_err(value_error)?;
         Ok(or_false(lines.map(Mixed::Array)))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("file_exists(string $filename)", |a| Ok(Mixed::Bool(file::file_exists(&bytes(at(a, 0)))))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("file_get_contents(opened $filename, bool $use_include_path=, $context=, int $offset=, ?int $length=)", |a| {
         Ok(or_false(file::file_get_contents(&bytes(at(a, 0))).map(written)))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("file_put_contents(opened $filename, mixed $data, int $flags=, $context=)", |a| {
         let flags = a.get(2).map_or(0, int);
         Ok(or_false(file::file_put_contents(&bytes(at(a, 0)), &bytes(at(a, 1)), flags).map(Mixed::Int)))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("filemtime(string $filename)", |a| {
         Ok(or_false(file::filemtime(&bytes(at(a, 0)), &mut names::warn).map(Mixed::Int)))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("fileowner(string $filename)", |a| {
         Ok(or_false(file::fileowner(&bytes(at(a, 0)), &mut names::warn).map(Mixed::Int)))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("fileperms(string $filename)", |a| {
         Ok(or_false(file::fileperms(&bytes(at(a, 0)), &mut names::warn).map(Mixed::Int)))
     }),
@@ -508,7 +496,6 @@ const FUNCTIONS: &[(&str, Function)] = &[
     }),
     ("gc_enabled()", |_| Ok(Mixed::Bool(cycles::gc_enabled()))),
     ("gc_status()", |_| Ok(Mixed::Array(cycles::gc_status()))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("getcwd()", |_| Ok(or_false(file::getcwd().map(written)))),
     ("getenv(?string $name=, bool $local_only=)", |a| {
         let Some(name) = given(a, 0) else {
@@ -521,12 +508,9 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("ini_set(string $option, string|int|float|bool|null $value)", |a| {
         Ok(or_false(ini::ini_set(&bytes(at(a, 0)), &bytes(at(a, 1))).map(written)))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     alone::IS_DIR,
-    #[cfg(not(target_arch = "wasm32"))]
     alone::IS_FILE,
     ("is_finite(float $num)", |a| Ok(Mixed::Bool(math::is_finite(float(at(a, 0)))))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("is_link(string $filename)", |a| Ok(Mixed::Bool(file::is_link(&bytes(at(a, 0)))))),
     ("is_nan(float $num)", |a| Ok(Mixed::Bool(math::is_nan(float(at(a, 0)))))),
     ("log(float $num, float $base=)", |a| {
@@ -534,7 +518,6 @@ const FUNCTIONS: &[(&str, Function)] = &[
     }),
     ("memory_get_peak_usage(bool $real_usage=)", |_| Ok(Mixed::Int(memory::memory_get_peak_usage()))),
     ("memory_get_usage(bool $real_usage=)", |_| Ok(Mixed::Int(memory::memory_get_usage()))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("mkdir(path $directory, int $permissions=, bool $recursive=, $context=)", |a| {
         let mode = a.get(1).map_or(0o777, int);
         let recursive = a.get(2).is_some_and(Mixed::to_bool);
@@ -549,7 +532,6 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(Mixed::Bool(process::posix_kill(int(at(a, 0)), int(at(a, 1)))))
     }),
     ("putenv(string $assignment)", |a| process::putenv(&bytes(at(a, 0))).map(Mixed::Bool).map_err(value_error)),
-    #[cfg(not(target_arch = "wasm32"))]
     ("rmdir(path $directory, $context=)", |a| Ok(Mixed::Bool(file::rmdir(&bytes(at(a, 0)), &mut names::warn)))),
     ("str_pad(string $string, int $length, string $pad_string=, int $pad_type=)", |a| {
         let pad = optional(a, 2).unwrap_or_else(|| b" ".to_vec());
@@ -581,7 +563,6 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(or_false(string::strstr(&bytes(at(a, 0)), &bytes(at(a, 1)), before).map(Mixed::text)))
     }),
     alone::TIME,
-    #[cfg(not(target_arch = "wasm32"))]
     ("unlink(path $filename, $context=)", |a| Ok(Mixed::Bool(file::unlink(&bytes(at(a, 0)), &mut names::warn)))),
     ("set_error_handler(?callable $callback, int $error_levels=)", |a| {
         // `E_ALL`.
@@ -661,17 +642,14 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Null)
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     alone::FOPEN,
     // `STDIN`, `STDOUT` and `STDERR`, which a script reads as constants.
     ("__stdin()", |_| Ok(or_false(Resource::standard(1).map(Mixed::Resource)))),
     ("__stdout()", |_| Ok(or_false(Resource::standard(2).map(Mixed::Resource)))),
     ("__stderr()", |_| Ok(or_false(Resource::standard(3).map(Mixed::Resource)))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("tmpfile()", |_| Ok(or_false(stream::tmpfile().map(|opened| Mixed::Resource(Resource::new(opened)))))),
     ("is_resource(mixed $value)", |a| Ok(Mixed::Bool(resource::is_resource(at(a, 0))))),
     alone::FCLOSE,
-    #[cfg(not(target_arch = "wasm32"))]
     ("fread($stream, int $length)", |a| {
         let length = usize::try_from(int(at(a, 1))).ok().filter(|&length| length > 0);
         let read = streamed(a, "fread", |open| {
@@ -689,28 +667,22 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         read.map(written).ok_or_else(|| (b"ValueError".as_slice(), why.to_owned()))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("fwrite($stream, string $data, ?int $length=)", |a| write_to(a, "fwrite")),
-    #[cfg(not(target_arch = "wasm32"))]
     ("fputs($stream, string $data, ?int $length=)", |a| write_to(a, "fputs")),
-    #[cfg(not(target_arch = "wasm32"))]
     ("fprintf($stream, string $format, mixed ...$values)", |a| {
         let text = sprintf(a.get(1..).unwrap_or_default()).map_err(|(class, why)| (class, one_more(why)))?;
 
         write_to(&[at(a, 0).clone(), written(text)], "fprintf")
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("vfprintf($stream, string $format, array $values)", |a| {
         let text = vsprintf(a.get(1..).unwrap_or_default())?;
 
         write_to(&[at(a, 0).clone(), written(text)], "vfprintf")
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     (
         "fputcsv($stream, array $fields, string $separator=, string $enclosure=, string $escape=, ?string $eol=)",
         fputcsv,
     ),
-    #[cfg(not(target_arch = "wasm32"))]
     ("fgetcsv($stream, ?int $length=, string $separator=, string $enclosure=, string $escape=)", fgetcsv),
     ("utf8_encode(string $string)", |a| {
         deprecated("utf8_encode");
@@ -722,7 +694,6 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(written(string::utf8_decode(&bytes(at(a, 0)))))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("fgets($stream, ?int $length=)", |a| {
         let Some(length) = given(a, 1).map(int) else {
             return Ok(or_false(streamed(a, "fgets", Stream::fgets)?.map(written)));
@@ -735,24 +706,19 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(or_false(line.map(written)))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("fseek($stream, int $offset, int $whence=)", |a| {
         let (offset, whence) = (int(at(a, 1)), a.get(2).map_or(0, int));
 
         Ok(Mixed::Int(if streamed(a, "fseek", |open| open.fseek(offset, whence))? { 0 } else { -1 }))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("ftell($stream)", |a| Ok(or_false(streamed(a, "ftell", Stream::ftell)?.map(Mixed::Int)))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("fgetc($stream)", |a| Ok(or_false(streamed(a, "fgetc", Stream::fgetc)?.map(written)))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("fpassthru($stream)", |a| {
         let rest = streamed(a, "fpassthru", Stream::stream_get_contents)?;
         console::write(|output| output.write_all(&rest));
 
         Ok(Mixed::Int(rest.len() as i64))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("ftruncate($stream, int $size)", |a| {
         let Ok(size) = u64::try_from(int(at(a, 1))) else {
             let why = "ftruncate(): Argument #2 ($size) must be greater than or equal to 0";
@@ -762,15 +728,12 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Bool(streamed(a, "ftruncate", |open| open.ftruncate(size))?))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("opendir(path $directory, $context=)", |a| {
         let opened = stream::opendir(&bytes(at(a, 0)), &mut names::warn);
 
         Ok(or_false(opened.map(|opened| Mixed::Resource(Resource::new(opened)))))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("readdir($dir_handle)", |a| Ok(or_false(streamed(a, "readdir", Stream::readdir)?.map(written)))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("rewinddir($dir_handle)", |a| {
         streamed(a, "rewinddir", Stream::rewinddir)?;
 
@@ -784,7 +747,6 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Null)
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("scandir(path $directory, int $sorting_order=, $context=)", |a| {
         let path = bytes(at(a, 0));
         if path.is_empty() {
@@ -796,13 +758,10 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(or_false(names.map(|names| Mixed::Array(Array::list(names.into_iter().map(written))))))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("feof($stream)", |a| Ok(Mixed::Bool(streamed(a, "feof", |open| open.feof())?))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("rewind($stream)", |a| Ok(Mixed::Bool(streamed(a, "rewind", Stream::rewind)?))),
     // What is written is the file's at once.
     ("fflush($stream)", |a| streamed(a, "fflush", |_| Mixed::Bool(true))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("stream_get_contents($stream, ?int $length=, int $offset=)", |a| {
         if given(a, 1).is_some() || a.get(2).is_some_and(|offset| int(offset) != -1) {
             let why = "stream_get_contents() of a part is not answered yet";
@@ -829,7 +788,6 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("class_alias(string $class, string $alias, bool $autoload=)", class_alias),
     #[cfg(not(target_arch = "wasm32"))]
     ("getmypid()", |_| Ok(Mixed::Int(process::getmypid()))),
-    #[cfg(not(target_arch = "wasm32"))]
     alone::SYS_GET_TEMP_DIR,
     #[cfg(not(target_arch = "wasm32"))]
     ("escapeshellarg(path $arg)", |a| Ok(written(process::escapeshellarg(&bytes(at(a, 0)))))),
@@ -867,7 +825,6 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("preg_split(string $pattern, string $subject, int $limit=, int $flags=)", writers::preg_split),
     ("preg_last_error()", |_| Ok(Mixed::Int(pcre::preg_last_error().map_or(0, |error| error as i64)))),
     ("preg_last_error_msg()", |_| Ok(written(pcre::preg_last_error_msg(pcre::preg_last_error()).as_bytes().to_vec()))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("realpath(path $path)", |a| Ok(or_false(file::realpath(&bytes(at(a, 0))).map(written)))),
     ("sleep(int $seconds)", |a| {
         let Ok(seconds) = u64::try_from(int(at(a, 0))) else {
@@ -1026,7 +983,6 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(or_false(found.map(Mixed::Array)))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("tempnam(path $directory, path $prefix)", |a| {
         Ok(or_false(file::tempnam(&bytes(at(a, 0)), &bytes(at(a, 1))).map(written)))
     }),
@@ -1082,7 +1038,6 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(written(string::substr_replace(&text, &replacement, int(at(a, 2)), length)))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("copy(path $from, path $to, $context=)", |a| {
         let from = bytes(at(a, 0));
         if let Err(error) = std::fs::File::open(file::local(&from)) {
@@ -1150,11 +1105,8 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(Mixed::Array(array::array_fill_keys(&keys, at(a, 1), &mut names::warn)))
     }),
     ("version_compare(string $version1, string $version2, ?string $operator=)", version_compare),
-    #[cfg(not(target_arch = "wasm32"))]
     ("is_writable(string $filename)", |a| Ok(Mixed::Bool(file::is_writable(&bytes(at(a, 0)))))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("is_writeable(string $filename)", |a| Ok(Mixed::Bool(file::is_writable(&bytes(at(a, 0)))))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("is_readable(string $filename)", |a| Ok(Mixed::Bool(file::is_readable(&bytes(at(a, 0)))))),
     ("str_getcsv(string $string, string $separator=, string $enclosure=, string $escape=)", str_getcsv),
     alone::URLDECODE,
@@ -1167,37 +1119,28 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(written(format!("{handle:016x}{:016x}", 0).into_bytes()))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("filesize(string $filename)", |a| {
         Ok(or_false(file::filesize(&bytes(at(a, 0)), &mut names::warn).map(Mixed::Int)))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("fileinode(string $filename)", |a| {
         Ok(or_false(file::fileinode(&bytes(at(a, 0)), &mut names::warn).map(Mixed::Int)))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("filetype(string $filename)", |a| {
         Ok(or_false(file::filetype(&bytes(at(a, 0)), &mut names::warn).map(|kind| Mixed::text(kind.as_bytes()))))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("symlink(path $target, path $link)", |a| {
         Ok(Mixed::Bool(file::symlink(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn)))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("link(path $target, path $link)", |a| {
         Ok(Mixed::Bool(file::link(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn)))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("readlink(path $path)", |a| Ok(or_false(file::readlink(&bytes(at(a, 0)), &mut names::warn).map(written)))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("rename(path $from, path $to, $context=)", |a| {
         Ok(Mixed::Bool(file::rename(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn)))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("chmod(path $filename, int $permissions)", |a| {
         Ok(Mixed::Bool(file::chmod(&bytes(at(a, 0)), int(at(a, 1)), &mut names::warn)))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("touch(path $filename, ?int $mtime=, ?int $atime=)", |a| {
         let (written, read) = (given(a, 1).map(int), given(a, 2).map(int));
 
@@ -1263,7 +1206,6 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("parse_ini_string(string $ini_string, bool $process_sections=, int $scanner_mode=)", |a| {
         Ok(parsed_ini(&bytes(at(a, 0)), a, b"Unknown"))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("parse_ini_file(path $filename, bool $process_sections=, int $scanner_mode=)", |a| {
         let path = bytes(at(a, 0));
         if path.is_empty() {
@@ -1290,7 +1232,6 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Array(told))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("readfile(opened $filename, bool $use_include_path=, $context=)", |a| {
         let text = file::read_for("readfile", &bytes(at(a, 0)), &mut names::warn);
 
@@ -1300,7 +1241,6 @@ const FUNCTIONS: &[(&str, Function)] = &[
             Mixed::Int(text.len() as i64)
         })))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("glob(path $pattern, int $flags=)", |a| {
         let paths = file::glob(&bytes(at(a, 0)), a.get(1).map_or(0, int), &mut names::warn);
 
@@ -1327,21 +1267,14 @@ const FUNCTIONS: &[(&str, Function)] = &[
     }),
     #[cfg(not(target_arch = "wasm32"))]
     ("escapeshellcmd(path $command)", |a| Ok(written(process::escapeshellcmd(&bytes(at(a, 0)))))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("filegroup(string $filename)", |a| {
         Ok(or_false(file::filegroup(&bytes(at(a, 0)), &mut names::warn).map(Mixed::Int)))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("stat(string $filename)", |a| Ok(stat_told(&bytes(at(a, 0)), false))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("lstat(string $filename)", |a| Ok(stat_told(&bytes(at(a, 0)), true))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("linkinfo(path $path)", |a| Ok(Mixed::Int(file::linkinfo(&bytes(at(a, 0)), &mut names::warn)))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("disk_total_space(path $directory)", |a| Ok(disk_told(&bytes(at(a, 0)), false))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("disk_free_space(path $directory)", |a| Ok(disk_told(&bytes(at(a, 0)), true))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("diskfreespace(path $directory)", |a| Ok(disk_told(&bytes(at(a, 0)), true))),
     ("crypt(string $string, string $salt)", |a| Ok(written(password::crypt(&bytes(at(a, 0)), &bytes(at(a, 1)))))),
     ("password_hash(string $password, string|int|null $algo, array $options=)", password_hash),
@@ -1780,7 +1713,6 @@ pub unsafe extern "C" fn sharp_library_row_from(
 ///
 /// `stream` points at a value of any type as compiled code holds it, which keeps its holder.
 #[unsafe(no_mangle)]
-#[cfg(not(target_arch = "wasm32"))]
 pub unsafe extern "C" fn sharp_fgets(stream: *const Slot) -> Option<Text> {
     // SAFETY: the caller's contract above.
     let stream = [Mixed::of_slot(unsafe { &*stream })];
@@ -2092,7 +2024,6 @@ fn password_needs_rehash(a: &[Mixed]) -> Given {
 }
 
 /// `stat`'s array: the thirteen numbers under their places, and then under their names.
-#[cfg(not(target_arch = "wasm32"))]
 fn stat_told(path: &[u8], link: bool) -> Mixed {
     or_false(file::stat_entries(path, link, &mut names::warn).map(|entries| stat_array(&entries)))
 }
@@ -2107,7 +2038,6 @@ fn stat_array(entries: &[(&'static [u8], i64)]) -> Mixed {
     Mixed::Array(told)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn disk_told(path: &[u8], free: bool) -> Mixed {
     or_false(file::disk_space(path, free, &mut names::warn).map(Mixed::Float))
 }
@@ -2149,7 +2079,6 @@ fn streamed<R>(
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn write_to(arguments: &[Mixed], function: &str) -> Given {
     let mut data = bytes(at(arguments, 1));
     if let Some(length) = given(arguments, 2) {
@@ -2441,7 +2370,6 @@ fn str_getcsv(arguments: &[Mixed]) -> Given {
     Ok(listed(csv::str_getcsv(&bytes(at(arguments, 0)), separator, enclosure, escape)))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn fputcsv(arguments: &[Mixed]) -> Given {
     let (separator, enclosure, escape) = dialect(arguments, 2, "fputcsv")?;
     let Mixed::Array(fields) = at(arguments, 1) else {
@@ -2456,7 +2384,6 @@ fn fputcsv(arguments: &[Mixed]) -> Given {
     write_to(&[at(arguments, 0).clone(), written(line)], "fputcsv")
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn fgetcsv(arguments: &[Mixed]) -> Given {
     let (separator, enclosure, escape) = dialect(arguments, 2, "fgetcsv")?;
     let length = given(arguments, 1).map_or(0, int);

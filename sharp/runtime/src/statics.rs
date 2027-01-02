@@ -5,7 +5,6 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::sync::OnceLock;
 
@@ -14,6 +13,7 @@ use crate::mixed::Mixed;
 use crate::mixed::key_of;
 use crate::names::Words;
 use crate::names::type_name;
+use crate::seeded::HashMap;
 use crate::shared::Shared;
 use crate::value::Key;
 use crate::value::Text;

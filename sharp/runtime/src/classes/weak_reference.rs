@@ -2,7 +2,6 @@
 //! null once the object is freed.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 
@@ -10,6 +9,7 @@ use crate::mixed::Mixed;
 use crate::names;
 use crate::names::BuiltIn;
 use crate::names::Words;
+use crate::seeded::HashMap;
 use crate::value::Reference;
 use crate::value::Table;
 

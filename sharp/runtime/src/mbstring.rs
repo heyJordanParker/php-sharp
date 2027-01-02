@@ -1,5 +1,7 @@
 //! ext/mbstring: PHP's functions of text in an encoding, over PHP's own libmbfl, which converts every encoding.
 
+use crate::search;
+use crate::seeded::HashSet;
 use crate::value::no_object_key;
 #[cfg(target_arch = "wasm32")]
 use crate::wasm::libc;
@@ -7,7 +9,6 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::ffi::CStr;
 use std::ffi::c_char;
 use std::ffi::c_int;
@@ -15,7 +16,6 @@ use std::ffi::c_uint;
 use std::ffi::c_void;
 
 use memchr::memchr_iter;
-use memchr::memmem;
 
 use crate::DEPRECATION;
 use crate::Warn;
@@ -709,11 +709,11 @@ fn find(haystack: &[u8], needle: &[u8], encoding: &Encoding, offset: i64, revers
     let found = if !reverse {
         crate::string::find(&haystack[start..], &needle).map(|at| start + at)
     } else if offset >= 0 {
-        memmem::rfind(&haystack[start..], &needle).map(|at| start + at)
+        search::rfind(&haystack[start..], &needle).map(|at| start + at)
     } else {
         let needle_length = code_points(&needle) as i64;
         let end = byte_of(&haystack[start..], needle_length).map_or(haystack.len(), |at| start + at);
-        memmem::rfind(&haystack[..end], &needle)
+        search::rfind(&haystack[..end], &needle)
     };
 
     found.map_or(Found::Nowhere, |at| Found::At(code_points(&haystack[..at])))
@@ -791,7 +791,7 @@ macro_rules! part_functions {
             // A UTF-8 needle starts a character of a UTF-8 haystack wherever it is in it, so no character is counted.
             if !$folded && valid.is_some() && std::str::from_utf8(needle).is_ok() {
                 let found = if $reverse {
-                    memmem::rfind(haystack, needle)
+                    search::rfind(haystack, needle)
                 } else {
                     crate::string::find(haystack, needle)
                 };
@@ -860,7 +860,7 @@ where
     // memchr counts one byte's places many at a time.
     let count = match *needle {
         [byte] => memchr_iter(byte, &haystack).count(),
-        _ => memmem::find_iter(&haystack, &needle).count(),
+        _ => search::find_iter(&haystack, &needle).count(),
     };
 
     Ok(count as i64)
@@ -1158,7 +1158,7 @@ where
             None => trim_each(text, default, start, end, encoding),
         };
     };
-    let mut wanted = HashSet::new();
+    let mut wanted: HashSet<_> = HashSet::default();
     let mut read = false;
     encoding.decode(characters, |codes, _| {
         // A first chunk of 4 characters or fewer is all PHP takes.

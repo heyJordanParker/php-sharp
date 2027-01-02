@@ -5,17 +5,16 @@
 mod typed;
 
 use crate::layout::Rest;
+use crate::seeded::HashMap;
+use crate::seeded::RandomState;
 use crate::value::no_object_key;
 use crate::value::push_int;
 use std::borrow::Borrow;
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::ptr;
 use std::rc::Rc;
-
-use foldhash::fast::RandomState;
 
 use crate::any::boxed;
 use crate::classes::std_class;
@@ -324,11 +323,10 @@ impl Encoder {
 
             return;
         }
-        let scientific = format!("{:e}", float.abs());
-        let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-        let digits: String = mantissa.chars().filter(|&digit| digit != '.').collect();
+        let (digits, exponent) = crate::number::shortest_digits(float.abs());
+        let digits = String::from_utf8_lossy(&digits);
+        let point = exponent + 1;
         let count = i32::try_from(digits.len()).unwrap_or(i32::MAX);
-        let point = exponent.parse::<i32>().unwrap_or_default() + 1;
         let zeros = |length: i32| "0".repeat(usize::try_from(length).unwrap_or_default());
         let written = if count <= point && point <= 21 {
             format!("{digits}{}", zeros(point - count))
@@ -1468,7 +1466,7 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
             return Ok(Mixed::Int(int));
         }
 
-        written.parse().map(Mixed::Float).map_err(|_| JsonError::Syntax)
+        crate::digits::read(written).map(Mixed::Float).ok_or(JsonError::Syntax)
     }
 
     /// The bytes of the string that starts at `at`.

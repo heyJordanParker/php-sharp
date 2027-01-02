@@ -2,7 +2,6 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::ffi::CStr;
 use std::ffi::CString;
 use std::ffi::c_char;
@@ -12,10 +11,10 @@ use std::ffi::c_void;
 use std::io::Write as _;
 use std::ops::Range;
 
-use foldhash::fast::RandomState;
-
 use crate::mixed::Array;
 use crate::mixed::Mixed;
+use crate::seeded::HashMap;
+use crate::seeded::RandomState;
 use crate::value::Key;
 use crate::value::Text;
 

@@ -14,6 +14,7 @@ chosen_parts
 class_values
 closing
 compact_numbers
+cut_texts
 data_enums
 database
 defaultjson
@@ -28,6 +29,7 @@ enumfrom
 equality
 events
 exchanges
+files
 first_elements
 fixed_lambdas
 functions
@@ -63,6 +65,7 @@ map_of_shared_structs
 map_of_structs
 matched_or_null
 members
+modules
 named
 names
 nested_lists

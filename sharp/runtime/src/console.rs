@@ -41,7 +41,7 @@ pub unsafe extern "C" fn sharp_console_write(text: *const u8, length: usize) {
 /// Writes `value` to standard output in decimal.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_console_write_int(value: i64) {
-    log(|output| write!(output, "{value}"));
+    log(|output| output.write_all(itoa::Buffer::new().format(value).as_bytes()));
 }
 
 thread_local! {
@@ -121,7 +121,7 @@ fn buffered(answers: bool, written: impl FnOnce(&mut dyn Write) -> std::io::Resu
         }),
     });
     if written.is_err() {
-        end("error: IOException: Console.writeLine: standard output is closed");
+        end(b"error: IOException: Console.writeLine: standard output is closed");
     }
 }
 
@@ -170,9 +170,9 @@ pub fn ob_end_flush(warn: &mut Warn<'_>) -> bool {
 }
 
 /// Ends the process as an exception nothing catches does, with `message` on standard error.
-pub(crate) fn end(message: &str) -> ! {
+pub(crate) fn end(message: &[u8]) -> ! {
     // With standard error closed too, the exit code alone tells.
-    let _ = standard::errors().write_all(&[message.as_bytes(), b"\n"].concat());
+    let _ = standard::errors().write_all(&[message, b"\n"].concat());
     crate::process::exit(101);
 }
 

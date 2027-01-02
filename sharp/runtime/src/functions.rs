@@ -7,7 +7,6 @@ use crate::compiled::order;
 use crate::compiled::owned;
 use crate::console;
 use crate::ctype;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::file;
 use crate::format;
 use crate::hash;
@@ -474,13 +473,11 @@ pub extern "C" fn sharp_basename_of(path: Text, suffix: Text) -> Text {
     text(string::basename(&path, &suffix))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_is_file(path: Text) -> bool {
     file::is_file(&path)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_getcwd() -> Words {
     words(file::getcwd().map_or(Mixed::Bool(false), |path| Mixed::text(&path)))
