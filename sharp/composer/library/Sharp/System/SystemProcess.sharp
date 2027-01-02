@@ -45,7 +45,7 @@ public effect class SystemProcess : Process
         return new ProcessResult(global.intval(global.substr(answer, 1, end - 1)), outputs[0], outputs[1]);
     }
 
-    public override ChildProcess start(string program, List<string> arguments = [])
+    public override ChildProcess start(string program, List<string> arguments = [], bool detached = false)
     {
         const errorOutput = global.tmpfile();
         if (errorOutput is bool) {
@@ -54,9 +54,16 @@ public effect class SystemProcess : Process
         Map<int, Any> pipes = [:];
         const steps = StepPrograms.file();
         Map<string, string>? variables = null;
-        if (steps != null) {
+        // A program a test starts ends with its test run, detached or not.
+        const bound = !detached || global.getenv("SHARP_TEST_LIST") is string;
+        if (steps != null || !bound) {
             Map<string, string> inherited = global.getenv();
-            inherited["SHARP_STEPS"] = steps;
+            if (steps != null) {
+                inherited["SHARP_STEPS"] = steps;
+            }
+            if (!bound) {
+                inherited.remove("SHARP_OWNER_FD");
+            }
             variables = inherited;
         }
         const process =
@@ -73,8 +80,13 @@ public effect class SystemProcess : Process
         }
 
         const step = Internal.activity();
-        if (step != 0 && global.proc_get_status(process).get("pid") is int pid) {
-            StepPrograms.running[pid] = step;
+        if (global.proc_get_status(process).get("pid") is int pid) {
+            if (bound) {
+                SystemProcess.bind(pid);
+            }
+            if (step != 0) {
+                StepPrograms.running[pid] = step;
+            }
         }
 
         return new ChildProcess(this, process, pipes.get(0), pipes.get(1), errorOutput);
@@ -123,6 +135,9 @@ public effect class SystemProcess : Process
                 }
                 child?.readRest();
                 global.proc_close(process);
+                if (status.get("pid") is int stopped) {
+                    SystemProcess.release(stopped);
+                }
                 return null;
             }
             try {
@@ -139,6 +154,7 @@ public effect class SystemProcess : Process
         child?.readRest();
         global.proc_close(process);
         if (status.get("pid") is int ended) {
+            SystemProcess.release(ended);
             StepPrograms.running.remove(ended);
         }
 
@@ -209,4 +225,8 @@ public effect class SystemProcess : Process
         };
 
     private static int timestamp() => global.hrtime(true) is int nanoseconds ? nanoseconds : 0;
+
+    private static extern void bind(int group);
+
+    private static extern void release(int group);
 }

@@ -10,10 +10,16 @@
 //! and Linux, the platforms PHP# runs on.
 
 use std::io;
+#[cfg(unix)]
+use std::io::PipeWriter;
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
 use std::process::Child;
 use std::process::ChildStdin;
 use std::process::Command;
 use std::process::ExitStatus;
+#[cfg(unix)]
+use std::sync::LazyLock;
 #[cfg(unix)]
 use std::sync::Once;
 #[cfg(unix)]
@@ -330,6 +336,9 @@ fn spawn_into_slot(
         forward(signal);
         return Err(io::Error::other("a signal is ending Mago"));
     }
+    if let Some(owner) = owner() {
+        command.env("SHARP_OWNER_FD", owner.to_string());
+    }
     let spawned = process::spawn(command);
     // `forward` writes `PENDING` before it reads the slots, and this thread writes its slot before it reads `PENDING`,
     // so at least one of them signals the process for a signal that arrived during the spawn.
@@ -341,6 +350,26 @@ fn spawn_into_slot(
     }
 
     Ok((spawned?, slot))
+}
+
+/// The read end of the pipe Mago holds the write end of until it ends, which the kernel closes for it however it ends:
+/// a process that reads it, as each PHP# program does of the one `SHARP_OWNER_FD` names, ends once Mago has, even one
+/// `SIGKILL` ended, which `forward` never hears of. `None` where no pipe can be made.
+#[cfg(unix)]
+fn owner() -> Option<libc::c_int> {
+    static OWNER: LazyLock<Option<(libc::c_int, PipeWriter)>> = LazyLock::new(|| {
+        /// Above the descriptors a program opens for itself, as the engine's own `LOWEST` is.
+        const LOWEST: libc::c_int = 200;
+
+        // Both ends close on exec, so a process another thread starts meanwhile holds neither.
+        let (reader, writer) = std::io::pipe().ok()?;
+        // SAFETY: `fcntl` only duplicates the read end, and the copy it gives stays open across an exec.
+        let read_end = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_DUPFD, LOWEST) };
+
+        (read_end >= 0).then_some((read_end, writer))
+    });
+
+    OWNER.as_ref().map(|(read_end, _)| *read_end)
 }
 
 /// Sends `SIGKILL` to the group `group`, and whether a process of it still ran: `killpg` succeeds while one does, and
@@ -376,8 +405,6 @@ fn unending(group: libc::pid_t) -> bool {
 pub fn block_sigpipe(stdin: &ChildStdin) {
     #[cfg(target_os = "macos")]
     {
-        use std::os::fd::AsRawFd;
-
         /// `F_SETNOSIGPIPE`, which `libc` does not define: `#define F_SETNOSIGPIPE 73` in the macOS SDK's
         /// `usr/include/sys/fcntl.h`.
         const F_SETNOSIGPIPE: libc::c_int = 73;
@@ -589,5 +616,20 @@ mod tests {
             (-1, Some(libc::ECHILD)),
             "the dropped group's leader should be reaped"
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod owner_tests {
+    use super::*;
+
+    #[test]
+    fn a_process_mago_starts_is_handed_the_pipe_that_ends_with_mago() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "test -p /dev/fd/$SHARP_OWNER_FD"]);
+
+        let status = ForegroundProcess::spawn(&mut command).and_then(|mut child| child.wait());
+
+        assert_eq!(status.ok().and_then(|status| status.code()), Some(0), "the pipe is open in the process");
     }
 }

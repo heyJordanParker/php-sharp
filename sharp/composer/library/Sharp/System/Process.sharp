@@ -10,7 +10,7 @@ public effect abstract class Process
 
     public abstract async ProcessResult run(string program, List<string> arguments = [], Duration? timeout = null);
 
-    public abstract ChildProcess start(string program, List<string> arguments = []);
+    public abstract ChildProcess start(string program, List<string> arguments = [], bool detached = false);
 
     public abstract async void waitForSignal(PosixSignal signal);
 }

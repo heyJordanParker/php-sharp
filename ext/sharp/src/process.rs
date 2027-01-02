@@ -26,6 +26,7 @@ use std::time::Instant;
 
 use crate::driver::field;
 use crate::driver::line;
+use crate::reaper;
 
 /// Runs the call `payload` holds.
 pub async fn run(payload: &[u8]) -> Result<Vec<u8>, String> {
@@ -64,6 +65,7 @@ fn call(payload: &[u8], stopped: &AtomicBool) -> Result<Vec<u8>, String> {
     if !steps.is_empty() {
         command.env("SHARP_STEPS", steps);
     }
+    reaper::bind_as_it_starts(&mut command);
     let Ok(mut child) = command
         .args(&arguments)
         .stdin(Stdio::null())
@@ -76,7 +78,9 @@ fn call(payload: &[u8], stopped: &AtomicBool) -> Result<Vec<u8>, String> {
     };
     let output = reader(child.stdout.take());
     let error_output = reader(child.stderr.take());
-    let Some(code) = wait(&mut child, timeout.map(Duration::from_millis), stopped) else {
+    let waited = wait(&mut child, timeout.map(Duration::from_millis), stopped);
+    reaper::release(child.id().into());
+    let Some(code) = waited else {
         let _ = output.join();
         let _ = error_output.join();
         return Ok(b"-".to_vec());

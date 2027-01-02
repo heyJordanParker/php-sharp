@@ -69,6 +69,7 @@ extern PHP_JSON_API zend_class_entry *php_json_exception_ce;
 
 /* The I/O thread's, which reads each borrowed database connection. */
 extern sharp_native_str sharp_servers_used(bool switch_on, bool running);
+extern void sharp_owner_watch(void);
 
 zend_class_entry *sharp_exception_class(const char *name, size_t length, zend_class_entry *host)
 {
@@ -23841,6 +23842,8 @@ ZEND_FUNCTION(Sharp_Internal_silencedWarning)
 
 static PHP_MINIT_FUNCTION(sharp)
 {
+	/* Before the engine starts a thread, since it sets the environment. */
+	sharp_owner_watch();
 	sharp_pool_startup();
 	sharp_previous_interrupt = zend_interrupt_function;
 	zend_interrupt_function = sharp_activity_interrupt;
