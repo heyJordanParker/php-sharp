@@ -32,12 +32,8 @@ public struct TimeOfDay : string
         TimeOfDay.clockText((this.hour * 60 + this.minute) * 60 + this.second) + Duration.fractionOf(this.nanosecond);
 
     /// The hour, minute and second of a day's second.
-    internal static string clockText(int second)
-    {
-        const minutes = second / 60;
-
-        return `${Date.pair(minutes / 60)}:${Date.pair(minutes % 60)}:${Date.pair(second % 60)}`;
-    }
+    internal static string clockText(int second) =>
+        global.sprintf("%02d:%02d:%02d", second / 3_600, second / 60 % 60, second % 60);
 
     public static Result<TimeOfDay, ParseError> parse(string text) =>
         TimeOfDay.read(text) is TimeOfDay value

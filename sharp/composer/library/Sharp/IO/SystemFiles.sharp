@@ -168,7 +168,7 @@ public effect class SystemFiles : Files
 
     private static async string? call(string operation, List<string> fields, string failure)
     {
-        const answer = SystemFiles.ask(operation, fields);
+        const answer = SystemFiles.answer(operation, fields) ?? await SystemFiles.waited(operation, fields);
         if (global.str_starts_with(answer, "+")) {
             return global.substr(answer, 1);
         }
@@ -179,7 +179,10 @@ public effect class SystemFiles : Files
         throw new IOException(failure);
     }
 
-    private static string ask(string operation, List<string> fields) =>
+    // A native program's disk answers here at once. PHP's engine asks it as it waits.
+    private static string? answer(string operation, List<string> fields) => null;
+
+    private static async string waited(string operation, List<string> fields) =>
         Internal.suspend(`files\n${operation}\n` + fields.map(field => `${global.strlen(field)}:${field}`).join(""));
 
     private static void local(string path, string member)

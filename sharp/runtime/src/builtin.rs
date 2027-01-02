@@ -1124,6 +1124,16 @@ pub(crate) mod text {
         cookies
     }
 
+    /// The hour, minute and second of a day's second, such as `21:30:05`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_clock_text(second: i64) -> Text {
+        let second = second.unsigned_abs();
+        let pair = |number: u64| [b'0' + (number / 10 % 10) as u8, b'0' + (number % 10) as u8];
+        let ([a, b], [c, d], [e, f]) = (pair(second / 3_600), pair(second / 60 % 60), pair(second % 60));
+
+        Text::copied(&[a, b, b':', c, d, b':', e, f]).known_ascii()
+    }
+
     /// `List.toCsv`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_csv_of(fields: ManuallyDrop<List<Text>>) -> Text {
