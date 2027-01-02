@@ -4550,9 +4550,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
                 let mut passed: Vec<BasicValueEnum<'context>> = vec![slot.into()];
                 for argument in &arguments {
-                    // A list holds the bits of a `float`, which the runtime takes as the word it writes.
+                    // A function that writes words takes the bits of a `float` as one.
                     passed.push(match argument {
-                        BasicValueEnum::FloatValue(number) => self.builder.build_bit_cast(*number, integer, "")?,
+                        BasicValueEnum::FloatValue(number) if symbol.ends_with("_words") => {
+                            self.builder.build_bit_cast(*number, integer, "")?
+                        }
                         argument => *argument,
                     });
                 }

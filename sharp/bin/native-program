@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts floats_put_into_a_list orders_of_sorted_keys texts_of_one_byte texts_joined_as_they_come fields_of_a_record lines_one_after_another characters_backward pieces_of_a_text searches_by_halves sorts_that_subtract texts_of_two_words what_main_holds_last collections_in_constants rows_of_a_table sorts_by_several_keys json_of_collections products_by_small_factors formatted_numbers rows_in_loops initialized_json texts_asked_in_place initialized_structs choices_that_fail lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts lists_of_floats orders_of_sorted_keys texts_of_one_byte texts_joined_as_they_come fields_of_a_record lines_one_after_another characters_backward pieces_of_a_text searches_by_halves sorts_that_subtract texts_of_two_words what_main_holds_last collections_in_constants rows_of_a_table sorts_by_several_keys json_of_collections products_by_small_factors formatted_numbers rows_in_loops initialized_json texts_asked_in_place initialized_structs choices_that_fail lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -11831,11 +11831,11 @@ OUTPUT
 echo "Keys come in the order the program gives, or in their own."
 }
 
-floats_put_into_a_list() {
-# A float is put into a list as its bits.
+lists_of_floats() {
+# A list finds, takes and gives up a float at any place.
 cd "$project"
-"$sharp" new console floats-put-into-a-list-app
-cd floats-put-into-a-list-app
+"$sharp" new console lists-of-floats-app
+cd lists-of-floats-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -11848,12 +11848,27 @@ public class Commands
         private Console console,
     ) {}
 
+    private static string shown(List<float> numbers) => numbers.map(number => `${number}`).join(" ");
+
     public ExitCode main()
     {
-        List<float> numbers = [1.5, 2.5];
-        numbers.insert(1, 9.25);
-        numbers.insert(0, -0.5);
-        this.console.writeLine(numbers.map(number => `${number}`).join(" "));
+        List<float> numbers = [1.5, 2.5, 3.5, 2.5];
+        this.console.writeLine(`${numbers.contains(2.5)} ${numbers.indexOf(3.5) ?? -1} ${numbers.remove(2.5)}`);
+        this.console.writeLine(Commands.shown(numbers));
+        this.console.writeLine(`${numbers.set(0, 7.5)} ${numbers.removeAt(1)} ${numbers.removeLast()} ${Commands.shown(numbers)}`);
+        numbers.insert(1, 4.5);
+        numbers.removeAll(number => number > 7.0);
+        this.console.writeLine(`${Commands.shown(numbers)} ${numbers.last()} ${numbers.count()}`);
+        List<bool> flags = [true, false];
+        flags.insert(1, true);
+        flags.insert(3, false);
+        this.console.writeLine(`${flags.map(flag => flag ? "y" : "n").join("")} ${flags.indexOf(false) ?? -1} ${flags.remove(true)}`);
+        List<List<float>> rows = [[1.5], [2.5]];
+        rows[0].insert(0, 0.5);
+        rows[1].add(3.5);
+        this.console.writeLine(`${Commands.shown(rows[0])} | ${Commands.shown(rows[1])} ${rows[1].contains(3.5)}`);
+        const [low, high] = [3.5, 1.5, 2.5].sortedBy(number => number).partition(number => number < 2.0);
+        this.console.writeLine(`${Commands.shown(low)} | ${Commands.shown(high)} ${Commands.shown([2.0, 1.0].reversed())}`);
 
         return ExitCode.success;
     }
@@ -11865,12 +11880,18 @@ namespace App;
 module
 {}
 SHARP
-"$sharp" debug native "$project/floats-put-into-a-list" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
-"$project/floats-put-into-a-list" > floats-put-into-a-list.out
-diff - floats-put-into-a-list.out <<'OUTPUT'
--0.5 1.5 9.25 2.5
+"$sharp" debug native "$project/lists-of-floats" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/lists-of-floats" > lists-of-floats.out
+diff - lists-of-floats.out <<'OUTPUT'
+true 2 true
+1.5 3.5 2.5
+1.5 3.5 2.5 7.5
+4.5 4.5 1
+yynn 2 true
+0.5 1.5 | 2.5 3.5 true
+1.5 | 2.5 3.5 1 2
 OUTPUT
-echo "A list takes a float at any place."
+echo "A list holds floats as it holds ints."
 }
 
 cut_texts() {
