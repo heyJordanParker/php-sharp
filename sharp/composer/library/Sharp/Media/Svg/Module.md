@@ -4,7 +4,7 @@ Sanitizes the SVG a stranger uploads, so that it can stand in a page.
 
 ## Public API
 - `Svg.sanitize(input, options?) -> Result<string, SvgError>`
-- `SvgSanitizeOptions`, what a caller takes out beside what the allowlist leaves out: `forbiddenElements`, `forbiddenAttributes`, and with `allowRemoteReferences: false` each link and image of another host
+- `SvgSanitizeOptions`, what a caller changes: `forbiddenElements` and `forbiddenAttributes` go beside what the allowlist leaves out, and `allowRemoteReferences: true` keeps each link and image of another host, which go by default
 - `SvgError`: `InvalidXml(problem)`, `DisallowedDtd`, `NotSvgRoot(root)`
 
 ## Depends on

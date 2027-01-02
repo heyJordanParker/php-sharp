@@ -5,6 +5,6 @@ public struct SvgSanitizeOptions
     public SvgSanitizeOptions(
         public List<string> forbiddenElements { get; } = [],
         public List<string> forbiddenAttributes { get; } = [],
-        public bool allowRemoteReferences { get; } = true,
+        public bool allowRemoteReferences { get; } = false,
     ) {}
 }

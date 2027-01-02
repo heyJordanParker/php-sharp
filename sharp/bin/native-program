@@ -4950,17 +4950,22 @@ public class SvgTests
     [Test]
     public void aCallerTakesOutMore()
     {
-        const body = "<image href=\"https://a.example/x.png\"/><path style=\"fill:red\" d=\"M0 0\"/>";
+        const body = "<image href=\"/x.png\"/><path style=\"fill:red\" d=\"M0 0\"/>";
 
         Expect.that(SvgTests.inside(body) == body);
         Expect.that(
             SvgTests.inside(body, new SvgSanitizeOptions(forbiddenElements: ["image"], forbiddenAttributes: ["style"]))
             == "<path d=\"M0 0\"/>",
         );
-        Expect.that(
-            SvgTests.inside(body, new SvgSanitizeOptions(allowRemoteReferences: false))
-            == "<image/><path style=\"fill:red\" d=\"M0 0\"/>",
-        );
+    }
+
+    [Test]
+    public void aReferenceToAnotherHostGoesUnlessTheCallerAllowsIt()
+    {
+        const body = "<image href=\"https://a.example/x.png\"/><a href=\"//a.example\"/><a href=\"/about\"/>";
+
+        Expect.that(SvgTests.inside(body) == "<image/><a/><a href=\"/about\"/>");
+        Expect.that(SvgTests.inside(body, new SvgSanitizeOptions(allowRemoteReferences: true)) == body);
     }
 
     private static string refused(string input) => match (Svg.sanitize(input)) {
@@ -4976,11 +4981,12 @@ SHARP
 "$sharp" debug native "$project/svg" --tests --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 local test
 for test in anElementThatRunsCodeIsGone anAttributeThatRunsOrLoadsCodeIsGone aUseNamesItsOwnDocumentAlone \
-  anIconStaysAsDrawn aDtdIsRefused textThatIsNoSvgIsRefused aCallerTakesOutMore; do
+  anIconStaysAsDrawn aDtdIsRefused textThatIsNoSvgIsRefused aCallerTakesOutMore \
+  aReferenceToAnotherHostGoesUnlessTheCallerAllowsIt; do
   printf '"Tests\\\\SvgTests::%s"\n' "$test"
 done | paste -sd, - | sed 's/.*/[&]/' > list.json
 SHARP_TEST_LIST=list.json "$project/svg" run 0 1 > svg.out
-if grep '"failure":"' svg.out || [[ $(grep -c '"failure":null' svg.out) != 25 ]]; then
+if grep '"failure":"' svg.out || [[ $(grep -c '"failure":null' svg.out) != 26 ]]; then
   cat svg.out >&2
   exit 1
 fi
