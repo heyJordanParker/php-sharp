@@ -35,8 +35,12 @@ public final class WidgetTests
     public void aTableShowsOnePageAndSortsTheOtherWayAtTheSecondClick()
     {
         const table = new DataTable(25).next().next();
+        List<int> rows = [];
+        for (let row = 1; row <= 25; row++) {
+            rows.add(row);
+        }
 
-        Expect.that(table.visible((1..25).toList()) == [21, 22, 23, 24, 25]);
+        Expect.that(table.visible(rows) == [21, 22, 23, 24, 25]);
         Expect.that(table.next() == table);
         Expect.that(table.sortBy(1).sortBy(1).descending);
     }

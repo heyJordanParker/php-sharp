@@ -34,7 +34,18 @@ public struct DataTable
         ? new DataTable(rows, this.pageSize, 0, this.sorted, this.descending, filter)
         : new DataTable(0, this.pageSize, 0, this.sorted, this.descending, filter);
 
-    public List<T> visible<T>(List<T> rows) => rows.slice(this.start, this.start + this.pageSize);
+    // The rows of the page. The last page can be a short one.
+    public List<T> visible<T>(List<T> rows)
+    {
+        List<T> shown = [];
+        for (const [place, row] of rows.entries()) {
+            if (place >= this.start && place < this.start + this.pageSize) {
+                shown.add(row);
+            }
+        }
+
+        return shown;
+    }
 
     private DataTable at(int page) => page >= 0
         ? new DataTable(this.rows, this.pageSize, page, this.sorted, this.descending, this.filter)

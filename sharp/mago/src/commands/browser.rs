@@ -179,7 +179,7 @@ fn parts(classes: &BTreeMap<PathBuf, Class>) -> Vec<&PathBuf> {
 }
 
 /// Whether `text` writes `name` with no part of another name beside it.
-pub fn names(text: &str, name: &str) -> bool {
+fn names(text: &str, name: &str) -> bool {
     text.match_indices(name).any(|(at, _)| {
         let part = |character: char| character.is_alphanumeric() || character == '_';
 
