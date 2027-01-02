@@ -28,6 +28,7 @@ use taffy::{
     compute_grid_layout, compute_oof_layout, prelude::*,
 };
 
+pub mod clip;
 pub(crate) mod construct;
 pub(crate) mod controls;
 pub(crate) mod damage;

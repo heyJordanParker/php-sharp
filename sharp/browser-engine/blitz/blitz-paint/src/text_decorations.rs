@@ -153,6 +153,10 @@ pub(crate) fn resolve_decoration_entry(
         };
     };
 
+    if !crate::text::is_visible(&styles) {
+        return DecorationStackEntry { node_id, fill_color: Color::TRANSPARENT, decoration: None, text_shadows: None };
+    }
+
     let itext = styles.get_inherited_text();
     let text = styles.get_text();
     let text_color = itext.color.as_color_color();

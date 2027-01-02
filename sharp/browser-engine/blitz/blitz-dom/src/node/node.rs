@@ -1,5 +1,6 @@
 use super::SpecialElementData;
 use crate::Document;
+use crate::layout::clip::Part;
 use crate::layout::damage::ALL_DAMAGE;
 use crate::layout::paint_tree::{HoistedPaintChild, StackingContext};
 use bitflags::bitflags;
@@ -20,7 +21,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use style::computed_values::flex_direction::T as FlexDirection;
 use style::computed_values::isolation::T as Isolation;
-use style::computed_values::overflow_x::T as Overflow;
 use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
 use style::dom::OpaqueNode;
 use style::invalidation::element::restyle_hints::RestyleHint;
@@ -31,8 +31,6 @@ use style::servo_arc::Arc as ServoArc;
 use style::shared_lock::SharedRwLock;
 use style::stylesheets::UrlExtraData;
 use style::values::computed::Display as StyloDisplay;
-use style::values::computed::Rotate;
-use style::values::generics::transform::{Scale, Translate};
 use style::values::specified::box_::{DisplayInside, DisplayOutside};
 use style_dom::ElementState;
 use style_traits::values::ToCss;
@@ -64,6 +62,8 @@ bitflags! {
         const IS_INLINE_WITH_ONLY_BLOCK_CHILDREN = 0b00001000;
         /// Whether the node stands in the top layer, as an open modal dialog or popover does
         const IS_ON_TOP = 0b00010000;
+        /// Whether a box is painted in the node whose containing block lies outside of it
+        const HOLDS_LEAVING = 0b00100000;
     }
 }
 
@@ -86,6 +86,11 @@ impl NodeFlags {
     #[inline(always)]
     pub fn is_on_top(&self) -> bool {
         self.contains(Self::IS_ON_TOP)
+    }
+
+    #[inline(always)]
+    pub fn holds_leaving(&self) -> bool {
+        self.contains(Self::HOLDS_LEAVING)
     }
 
     #[inline(always)]
@@ -1288,6 +1293,9 @@ impl Node {
             if el.is_button_input() {
                 flags |= stylo_taffy::StyleFlags::IS_BUTTON_INPUT;
             }
+            if self.gives_its_overflow_to_the_window(&styles) {
+                flags |= stylo_taffy::StyleFlags::GIVES_OVERFLOW;
+            }
             if let Some(inline_layout) = el.inline_layout_data.as_deref() {
                 flags |= inline_layout.span_cb_flags;
             }
@@ -1461,11 +1469,9 @@ impl Node {
             return true;
         }
 
-        let box_style = style.get_box();
-        if !box_style.transform.0.is_empty()
-            || !matches!(box_style.rotate, Rotate::None)
-            || !matches!(box_style.scale, Scale::None)
-            || !matches!(box_style.translate, Translate::None)
+        use style::values::specified::box_::WillChangeBits;
+        if stylo_taffy::convert::establishes_fixed_containing_block(&style)
+            || style.get_box().will_change.bits.intersects(WillChangeBits::STACKING_CONTEXT_UNCONDITIONAL | WillChangeBits::OPACITY)
         {
             return true;
         }
@@ -1481,8 +1487,6 @@ impl Node {
         if style.get_effects().mix_blend_mode != style::computed_values::mix_blend_mode::T::Normal {
             return true;
         }
-        // TODO: contain
-
         false
     }
 
@@ -1530,7 +1534,7 @@ impl Node {
     /// TODO: z-index
     /// (If multiple children are positioned at the position then a random one will be recursed into)
     pub fn hit(&self, x: f32, y: f32, scale: f64) -> Option<HitResult> {
-        self.hit_inner(x, y, scale, &mut None)
+        self.hit_inner(x, y, scale, &mut None, Part::All)
     }
 
     /// [`hit`](Self::hit), also resolving the innermost overlay scrollbar
@@ -1543,6 +1547,7 @@ impl Node {
         y: f32,
         scale: f64,
         scrollbar: &mut Option<crate::node::ScrollbarRef>,
+        part: Part,
     ) -> Option<HitResult> {
         use style::computed_values::pointer_events::T as PointerEvents;
         use style::computed_values::visibility::T as Visibility;
@@ -1570,6 +1575,12 @@ impl Node {
             }
             x = (p.x / scale) as f32;
             y = (p.y / scale) as f32;
+        }
+
+        // What is scrolled moves under the edges of the box, which stay.
+        let (edge_x, edge_y) = (x - self.scroll_offset().x as f32, y - self.scroll_offset().y as f32);
+        if self.is_cut_off(edge_x, edge_y) {
+            return None;
         }
 
         let size = self.final_layout().size;
@@ -1631,6 +1642,8 @@ impl Node {
             && y >= (overflow.y0 / scale) as f32
             && y <= (overflow.y1 / scale) as f32;
 
+        let holds_leaving = self.flags.holds_leaving();
+        let matches_hoisted_content = matches_hoisted_content || holds_leaving;
         if !matches_self && !matches_content && !matches_hoisted_content && !matches_overflow {
             return None;
         }
@@ -1661,6 +1674,19 @@ impl Node {
             taffy::Point { x: 0.0, y: 0.0 }
         };
 
+        // What the box holds ends at its edges where it cuts its overflow off.
+        let shows = part != Part::Leaving && self.shows_inside(edge_x, edge_y);
+        let is_meant = part != Part::Leaving;
+        let part = if shows { part } else { Part::Leaving };
+        if !shows && !holds_leaving {
+            return (matches_self && !pointer_events_none && self.is_within_corners(edge_x, edge_y)).then(|| HitResult {
+                node_id: self.id,
+                x: x - content_box_offset.x,
+                y: y - content_box_offset.y,
+                is_text: false,
+            });
+        }
+
         // Positive z_index hoisted children
         if matches_hoisted_content {
             if let Some(hoisted) = &self.stacking_context {
@@ -1668,10 +1694,20 @@ impl Node {
                     let Some(child) = self.tree().get(hoisted_child.node_id) else {
                         continue;
                     };
+                    let Some(part) = part.of(hoisted_child.leaves, child) else {
+                        continue;
+                    };
                     let pos = hoisted_child.position(self.tree(), self.id);
-                    let x = x - pos.x;
-                    let y = y - pos.y;
-                    if let Some(hit) = child.hit_inner(x, y, scale, scrollbar) {
+                    let hit = child.hit_inner(x - pos.x, y - pos.y, scale, scrollbar, part);
+                    if hit.is_none() {
+                        continue;
+                    }
+                    if self.shows_past_clips(hoisted_child.node_id, x, y) {
+                        return hit;
+                    }
+                    if child.flags.holds_leaving()
+                        && let Some(hit) = child.hit_inner(x - pos.x, y - pos.y, scale, scrollbar, Part::Leaving)
+                    {
                         return Some(hit);
                     }
                 }
@@ -1681,6 +1717,9 @@ impl Node {
         // Call `.hit()` on each child in turn. If any return `Some` then return that value. Else return `Some(self.id).
         for child_id in self.paint_children.borrow().iter().flatten().rev() {
             let Some(child) = self.tree().get(*child_id) else {
+                continue;
+            };
+            let Some(part) = part.of(false, child) else {
                 continue;
             };
             let child_position = child.position();
@@ -1702,7 +1741,7 @@ impl Node {
                 child_x -= offset.x;
                 child_y -= offset.y;
             }
-            if let Some(hit) = child.hit_inner(child_x, child_y, scale, scrollbar) {
+            if let Some(hit) = child.hit_inner(child_x, child_y, scale, scrollbar, part) {
                 return Some(hit);
             }
         }
@@ -1714,29 +1753,29 @@ impl Node {
                     let Some(child) = self.tree().get(hoisted_child.node_id) else {
                         continue;
                     };
+                    let Some(part) = part.of(hoisted_child.leaves, child) else {
+                        continue;
+                    };
                     let pos = hoisted_child.position(self.tree(), self.id);
-                    let x = x - pos.x;
-                    let y = y - pos.y;
-                    if let Some(hit) = child.hit_inner(x, y, scale, scrollbar) {
+                    let hit = child.hit_inner(x - pos.x, y - pos.y, scale, scrollbar, part);
+                    if hit.is_none() {
+                        continue;
+                    }
+                    if self.shows_past_clips(hoisted_child.node_id, x, y) {
+                        return hit;
+                    }
+                    if child.flags.holds_leaving()
+                        && let Some(hit) = child.hit_inner(x - pos.x, y - pos.y, scale, scrollbar, Part::Leaving)
+                    {
                         return Some(hit);
                     }
                 }
             }
         }
 
-        // Line boxes are clipped to the padding box on axes where overflow is not visible.
-        let clips_point = self.primary_styles().is_some_and(|style| {
-            let x = x - self.scroll_offset().x as f32;
-            let y = y - self.scroll_offset().y as f32;
-            (style.clone_overflow_x() != Overflow::Visible
-                && (x < layout.border.left || x > size.width - layout.border.right))
-                || (style.clone_overflow_y() != Overflow::Visible
-                    && (y < layout.border.top || y > size.height - layout.border.bottom))
-        });
-
         // Inline children
-        if self.flags.is_inline_root() {
-            if !clips_point && let Some(node_id) = self.inline_at(x, y) {
+        if shows && self.flags.is_inline_root() {
+            if let Some(node_id) = self.inline_at(x, y) {
                 return Some(HitResult {
                     node_id,
                     x: x - content_box_offset.x,
@@ -1747,7 +1786,7 @@ impl Node {
         }
 
         // Self (this node)
-        if matches_self && !pointer_events_none {
+        if is_meant && matches_self && !pointer_events_none && self.is_within_corners(edge_x, edge_y) {
             return Some(HitResult {
                 node_id: self.id,
                 x: x - content_box_offset.x,
@@ -1757,6 +1796,11 @@ impl Node {
         }
 
         None
+    }
+
+    /// Whether the boxes between this stacking context and a box it paints let a point of that box be seen.
+    fn shows_past_clips(&self, id: NodeId, x: f32, y: f32) -> bool {
+        crate::clip::clips_between(self.tree(), self.id, id).iter().all(|(node, at)| self.with(*node).shows_inside(x - at.x, y - at.y))
     }
 
     /// The innermost inline element of this line box at a point of its inline root.
@@ -2230,7 +2274,7 @@ impl Node {
     pub fn is_scroll_container(&self) -> bool {
         self.primary_styles().is_some_and(|styles| {
             let box_style = styles.get_box();
-            box_style.overflow_x.is_scrollable() || box_style.overflow_y.is_scrollable()
+            (box_style.overflow_x.is_scrollable() || box_style.overflow_y.is_scrollable()) && !self.gives_its_overflow_to_the_window(&styles)
         })
     }
 

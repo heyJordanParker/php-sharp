@@ -267,7 +267,7 @@ function observeSight() {
   }
 }
 class MediaQueryList extends EventTarget {
-  constructor(query) { super(); this.media = String(query); this._seen = this.matches; }
+  constructor(query) { super(); this.media = native.mediaText(String(query)); this._seen = this.matches; }
   get matches() { return native.media(this.media); }
   addListener(listener) { this.addEventListener("change", listener); }
   removeListener(listener) { this.removeEventListener("change", listener); }

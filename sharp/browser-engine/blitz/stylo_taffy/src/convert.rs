@@ -322,7 +322,8 @@ pub fn position(input: stylo::Position) -> taffy::Position {
 /// <https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_positioned_layout/Containing_block#identifying_the_containing_block>
 pub fn establishes_fixed_containing_block(style: &stylo::ComputedValues) -> bool {
     use style::values::computed::{Perspective, Rotate, Scale, Translate};
-    use style::values::specified::box_::{Contain, ContainerType, WillChangeBits};
+    use style::computed_values::transform_style::T as TransformStyle;
+    use style::values::specified::box_::{Contain, WillChangeBits};
 
     let box_style = style.get_box();
     if !box_style.transform.0.is_empty()
@@ -347,10 +348,7 @@ pub fn establishes_fixed_containing_block(style: &stylo::ComputedValues) -> bool
     {
         return true;
     }
-    if box_style
-        .container_type
-        .intersects(ContainerType::SIZE | ContainerType::INLINE_SIZE)
-    {
+    if box_style.transform_style == TransformStyle::Preserve3d {
         return true;
     }
 

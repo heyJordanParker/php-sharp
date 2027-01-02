@@ -14,6 +14,11 @@ use crate::text_decorations::{
 };
 use crate::{FONT_EMBOLDEN_ENABLED, SELECTION_COLOR};
 
+/// Whether a box is to be seen itself, whatever it holds.
+pub(crate) fn is_visible(styles: &style::properties::ComputedValues) -> bool {
+    styles.get_inherited_box().visibility == style::computed_values::visibility::T::Visible
+}
+
 /// Draws the background and the border of each inline element that has one, behind the text of the whole line. An
 /// element on several lines has its left edge on the first and its right edge on the last.
 pub(crate) fn draw_inline_backgrounds(
@@ -30,7 +35,7 @@ pub(crate) fn draw_inline_backgrounds(
         let Some(node) = doc.get_node(id) else { continue };
         let Some(boxes) = node.inline_fragment_boxes() else { continue };
         left.extend(node.children.iter().rev());
-        let Some(styles) = node.primary_styles() else { continue };
+        let Some(styles) = node.primary_styles().filter(|styles| is_visible(styles)) else { continue };
         let ink = styles.clone_color();
         let fill = styles.get_background().background_color.resolve_to_absolute(&ink).as_srgb_color();
         let border = styles.get_border();

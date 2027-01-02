@@ -21,6 +21,7 @@ fn node_scroll_range(node: &Node, include_hidden: bool) -> (Point<f64>, Point<f6
     };
     let (can_x_scroll, can_y_scroll) = node
         .primary_styles()
+        .filter(|styles| !node.gives_its_overflow_to_the_window(styles))
         .map(|styles| {
             (
                 scrollable(styles.clone_overflow_x()),

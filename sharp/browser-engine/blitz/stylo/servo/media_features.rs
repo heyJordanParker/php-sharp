@@ -11,7 +11,9 @@ use crate::queries::values::{
     PrefersReducedTransparency,
 };
 use crate::values::computed::{CSSPixelLength, Context, Ratio, Resolution};
+use crate::Atom;
 use std::fmt::Debug;
+use std::sync::LazyLock;
 
 /// https://drafts.csswg.org/mediaqueries-4/#width
 fn eval_width(context: &Context) -> CSSPixelLength {
@@ -198,8 +200,102 @@ fn eval_aspect_ratio(context: &Context) -> Ratio {
     Ratio::new(size.width.0 as f32, size.height.0 as f32)
 }
 
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, PartialEq, ToCss)]
+#[repr(u8)]
+enum DisplayMode {
+    Browser,
+    MinimalUi,
+    Standalone,
+    Fullscreen,
+    PictureInPicture,
+}
+
+fn eval_display_mode(_: &Context, query_value: Option<DisplayMode>) -> bool {
+    query_value.is_none_or(|v| v == DisplayMode::Browser)
+}
+
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, PartialEq, ToCss)]
+#[repr(u8)]
+enum ForcedColors {
+    None,
+    Active,
+}
+
+fn eval_forced_colors(_: &Context, query_value: Option<ForcedColors>) -> bool {
+    query_value == Some(ForcedColors::None)
+}
+
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, PartialEq, ToCss)]
+#[repr(u8)]
+enum Scripting {
+    None,
+    InitialOnly,
+    Enabled,
+}
+
+fn eval_scripting(_: &Context, query_value: Option<Scripting>) -> bool {
+    query_value.is_none_or(|v| v == Scripting::Enabled)
+}
+
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, PartialEq, ToCss)]
+#[repr(u8)]
+enum Update {
+    None,
+    Slow,
+    Fast,
+}
+
+fn eval_update(_: &Context, query_value: Option<Update>) -> bool {
+    query_value.is_none_or(|v| v == Update::Fast)
+}
+
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, PartialEq, ToCss)]
+#[repr(u8)]
+enum MediaOverflow {
+    None,
+    Scroll,
+}
+
+fn eval_overflow(_: &Context, query_value: Option<MediaOverflow>) -> bool {
+    query_value.is_none_or(|v| v == MediaOverflow::Scroll)
+}
+
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, PartialEq, ToCss)]
+#[repr(u8)]
+enum ColorGamut {
+    Srgb,
+    P3,
+    Rec2020,
+}
+
+fn eval_color_gamut(_: &Context, query_value: Option<ColorGamut>) -> bool {
+    query_value.is_none_or(|v| v == ColorGamut::Srgb)
+}
+
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, PartialEq, ToCss)]
+#[repr(u8)]
+enum DynamicRange {
+    Standard,
+    High,
+}
+
+fn eval_dynamic_range(_: &Context, query_value: Option<DynamicRange>) -> bool {
+    query_value.is_none_or(|v| v == DynamicRange::Standard)
+}
+
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, PartialEq, ToCss)]
+#[repr(u8)]
+enum DevicePosture {
+    Continuous,
+    Folded,
+}
+
+fn eval_device_posture(_: &Context, query_value: Option<DevicePosture>) -> bool {
+    query_value.is_none_or(|v| v == DevicePosture::Continuous)
+}
+
 /// A list with all the media features that Servo supports.
-pub static MEDIA_FEATURES: [QueryFeatureDescription; 19] = [
+pub static MEDIA_FEATURES: LazyLock<Vec<QueryFeatureDescription>> = LazyLock::new(|| vec![
     feature!(
         atom!("width"),
         AllowsRanges::Yes,
@@ -317,4 +413,100 @@ pub static MEDIA_FEATURES: [QueryFeatureDescription; 19] = [
         ),
         FeatureFlags::empty(),
     ),
-];
+    feature!(
+        Atom::from("display-mode"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_display_mode, DisplayMode),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        Atom::from("forced-colors"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_forced_colors, ForcedColors),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        Atom::from("scripting"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_scripting, Scripting),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        Atom::from("update"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_update, Update),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        Atom::from("overflow-block"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_overflow, MediaOverflow),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        Atom::from("overflow-inline"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_overflow, MediaOverflow),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        Atom::from("color-gamut"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_color_gamut, ColorGamut),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        Atom::from("dynamic-range"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_dynamic_range, DynamicRange),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        Atom::from("device-posture"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_device_posture, DevicePosture),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        Atom::from("color"),
+        AllowsRanges::Yes,
+        Evaluator::Integer(|_| 8),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        Atom::from("color-index"),
+        AllowsRanges::Yes,
+        Evaluator::Integer(|_| 0),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        Atom::from("monochrome"),
+        AllowsRanges::Yes,
+        Evaluator::Integer(|_| 0),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        Atom::from("horizontal-viewport-segments"),
+        AllowsRanges::Yes,
+        Evaluator::Integer(|_| 1),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        Atom::from("vertical-viewport-segments"),
+        AllowsRanges::Yes,
+        Evaluator::Integer(|_| 1),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        Atom::from("grid"),
+        AllowsRanges::No,
+        Evaluator::BoolInteger(|_| false),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        Atom::from("transform-3d"),
+        AllowsRanges::No,
+        Evaluator::BoolInteger(|_| true),
+        FeatureFlags::WEBKIT_PREFIX,
+    ),
+]);

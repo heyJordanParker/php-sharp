@@ -48,7 +48,7 @@ natives! {
     "focusable" => focusable, "focus" => focus, "hover" => hover, "active" => active, "target" => target, "top" => top,
     "state" => state, "setValue" => set_value, "setChecked" => set_checked, "image" => image, "loading" => loading,
     "loaded" => loaded, "computed" => computed, "styleNames" => style_names, "styleName" => style_name, "styleImportant" => style_important, "ruleStyleNames" => rule_style_names, "ruleStyle" => rule_style, "ruleStyleSet" => rule_style_set, "ruleStyleGet" => rule_style_get, "ruleSelector" => rule_selector, "sheetMark" => sheet_mark, "styleShorthands" => style_shorthands, "styleText" => style_text, "styleList" => style_list, "styleGet" => style_get,
-    "styleSet" => style_set, "styleRemove" => style_remove, "supports" => supports, "media" => media, "sheets" => sheets,
+    "styleSet" => style_set, "styleRemove" => style_remove, "supports" => supports, "media" => media, "mediaText" => media_text, "sheets" => sheets,
     "hasSheet" => has_sheet, "sheetOff" => sheet_off, "ruleCount" => rule_count, "rule" => rule, "insertRule" => insert_rule,
     "deleteRule" => delete_rule, "url" => url, "urlSet" => url_set, "encode" => encode, "decode" => decode, "digest" => digest,
     "request" => request, "cookies" => cookies, "setCookie" => set_cookie, "storage" => storage, "records" => records, "microtask" => microtask, "history" => history,
@@ -1465,6 +1465,12 @@ fn supports(scope: Scope, args: Args, mut give: Give) {
 fn media(scope: Scope, args: Args, mut give: Give) {
     page().fit();
     give.set_bool(document().matches_media(&string(scope, &args, 0)));
+}
+
+/// A media query as Chrome writes it.
+fn media_text(scope: Scope, args: Args, mut give: Give) {
+    let text = blitz_dom::parse_media_query(&string(scope, &args, 0)).css_text();
+    give_text(scope, &mut give, &text);
 }
 
 fn sheets(scope: Scope, _: Args, mut give: Give) {

@@ -2539,6 +2539,7 @@ impl BaseDocument {
             y + scroll.y as f32,
             self.viewport().scale_f64(),
             &mut scrollbar,
+            crate::clip::Part::All,
         );
         (hit, scrollbar)
     }

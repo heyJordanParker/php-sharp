@@ -34,6 +34,8 @@ bitflags! {
         const IS_BUTTON = 1 << 3;
         /// Whether the node is a button-type input whose label always uses block layout
         const IS_BUTTON_INPUT = 1 << 4;
+        /// Whether the node is the `body` whose overflow is the window's
+        const GIVES_OVERFLOW = 1 << 5;
     }
 }
 
@@ -214,6 +216,9 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
 
     #[inline]
     fn overflow(&self) -> taffy::Point<taffy::Overflow> {
+        if self.flags.contains(StyleFlags::GIVES_OVERFLOW) {
+            return taffy::Point { x: taffy::Overflow::Visible, y: taffy::Overflow::Visible };
+        }
         let box_styles = self.style.get_box();
         let overflow = taffy::Point {
             x: convert::overflow(box_styles.overflow_x),

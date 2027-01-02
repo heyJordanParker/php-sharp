@@ -5,6 +5,7 @@ mod clip_path;
 mod form_controls;
 mod mask;
 
+use blitz_dom::clip::Part;
 use blitz_dom::CopyStyleGetters;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -27,7 +28,6 @@ use blitz_dom::node::{
 };
 use blitz_dom::{BaseDocument, ElementData, Node, NodeId, local_name};
 use blitz_traits::devtools::DevtoolSettings;
-use blitz_traits::events::Point as BlitzPoint;
 
 use style::values::computed::{BorderCornerRadius, ColorOrAuto};
 use style::{
@@ -36,7 +36,7 @@ use style::{
         style_structs::Font,
     },
     values::{
-        computed::{CSSPixelLength, Contain, Overflow},
+        computed::CSSPixelLength,
         specified::box_::{DisplayInside, DisplayOutside},
         specified::image::ImageRendering,
     },
@@ -253,7 +253,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 })
         };
 
-        self.render_element(scene, root_id, root_transform, viewport_clip_rect);
+        self.render_element(scene, root_id, root_transform, viewport_clip_rect, Part::All);
 
         // Render debug overlay
         if self.dom.devtools().highlight_hover {
@@ -330,37 +330,6 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         );
     }
 
-    /// The axes in which a node clips its overflow.
-    fn clipped_axes(&self, node: &Node, styles: &ComputedValues) -> BlitzPoint<bool> {
-        if self.root_element_id == Some(node.id) {
-            return BlitzPoint { x: false, y: false };
-        }
-        let box_style = styles.get_box();
-        let contain_paint = box_style.slow_clone_contain().contains(Contain::PAINT) && {
-            let display = styles.clone_display();
-            let is_internal_table_box_other_than_cell = display.outside()
-                == DisplayOutside::InternalTable
-                && display.inside() != DisplayInside::TableCell;
-            !display.is_inline_flow() && !is_internal_table_box_other_than_cell
-        };
-        let element = node.element_data();
-        let clips_both_axes = element.and_then(|e| e.raster_image_data()).is_some()
-            || element.and_then(|e| e.sub_doc_data()).is_some()
-            || element.and_then(|e| e.text_input_data()).is_some()
-            || contain_paint;
-        if clips_both_axes {
-            return BlitzPoint { x: true, y: true };
-        }
-        // Any axis whose overflow is not `visible` clips, which covers scroll containers
-        // (hidden, scroll, auto) as well as `clip`. Scroll containers always clip both axes,
-        // because those values force a `visible` partner axis to compute to `auto`. So only
-        // `overflow: clip` can leave one axis clipped and the other visible.
-        BlitzPoint {
-            x: !matches!(box_style.overflow_x, Overflow::Visible),
-            y: !matches!(box_style.overflow_y, Overflow::Visible),
-        }
-    }
-
     fn draw_text_mask(
         &self,
         scene: &mut impl PaintScene,
@@ -380,7 +349,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             return;
         }
         let cx = self.element_cx(node, *node.final_layout(), transform, None);
-        let clipped_axes = self.clipped_axes(node, &styles);
+        let clipped_axes = node.clipped_axes();
         let clip = if cx.text_input.is_some() {
             cx.frame.text_input_clip_shape()
         } else {
@@ -449,6 +418,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         node_id: NodeId,
         parent_style_transform: Affine,
         clip_rect: Rect,
+        part: Part,
     ) {
         let node = &self.dom.as_ref().tree()[node_id];
 
@@ -470,10 +440,8 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             return;
         }
 
-        // Hide elements with a visibility style other than visible
-        if styles.get_inherited_box().visibility != StyloVisibility::Visible {
-            return;
-        }
+        // What stands in a hidden box may be visible again.
+        let is_hidden = styles.get_inherited_box().visibility != StyloVisibility::Visible;
 
         let effects = styles.get_effects();
         let opacity = effects.opacity;
@@ -482,7 +450,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         }
         let has_opacity = opacity < 1.0;
 
-        let clipped_axes = self.clipped_axes(node, &styles);
+        let clipped_axes = node.clipped_axes();
         let should_clip = clipped_axes.x || clipped_axes.y;
         let is_text_input = node
             .element_data()
@@ -523,10 +491,12 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         // Cull elements that fall entirely outside the current clip rectangle. In addition to
         // the viewport, `clip_rect` is narrowed by any ancestor scrollport (see below), so this
         // also culls elements scrolled out of view inside a clipping/scrolling container.
-        if screen_bbox.x1 < clip_rect.x0
-            || screen_bbox.x0 > clip_rect.x1
-            || screen_bbox.y1 < clip_rect.y0
-            || screen_bbox.y0 > clip_rect.y1
+        let holds_leaving = node.flags.holds_leaving();
+        if !holds_leaving
+            && (screen_bbox.x1 < clip_rect.x0
+                || screen_bbox.x0 > clip_rect.x1
+                || screen_bbox.y1 < clip_rect.y0
+                || screen_bbox.y0 > clip_rect.y1)
         {
             return;
         }
@@ -552,7 +522,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         let clip_area = content_box_size.width * content_box_size.height;
         let overflow_area =
             node.scrollable_overflow().width() * node.scrollable_overflow().height();
-        if should_clip && clip_area < 0.01 && overflow_area < 0.01 {
+        if !holds_leaving && should_clip && clip_area < 0.01 && overflow_area < 0.01 {
             return;
         }
 
@@ -624,9 +594,13 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             None,
         );
 
-        let paints_own_box = !node.is_inline_with_only_block_children();
+        let is_meant = part != Part::Leaving;
+        let paints_own_box = is_meant && !is_hidden && !node.is_inline_with_only_block_children();
+        let inner_part = if should_clip && holds_leaving && is_meant { Part::Staying } else { part };
 
-        cx.draw_outline(scene);
+        if is_meant && !is_hidden {
+            cx.draw_outline(scene);
+        }
         if paints_own_box {
             cx.draw_outset_box_shadow(scene);
         }
@@ -667,25 +641,26 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                     .map(|f| f.expansion_rect())
                     .unwrap_or(Rect::ZERO);
 
-                let mut effect_layer_clip = border_box;
+                let mut effect_layer_clip = if backdrop_filter.is_some() { border_box } else { border_box.union(overflow) };
                 effect_layer_clip.x0 += filter_expansion_area.x0;
                 effect_layer_clip.y0 += filter_expansion_area.y0;
                 effect_layer_clip.x1 += filter_expansion_area.x1;
                 effect_layer_clip.y1 += filter_expansion_area.y1;
 
-                // Opacity/Filter layer if box has opacity or a filter.
-                // Clipped to border-box as it needs to include the background and borders.
+                // Opacity/Filter layer if box has opacity or a filter. What a see-through box holds shows also outside of it.
+                let has_filter = filter.is_some() || backdrop_filter.is_some();
+                let window = Rect::new(self.initial_x, self.initial_y, self.initial_x + self.width as f64, self.initial_y + self.height as f64);
                 self.layer_manager.maybe_with_layer(
                     scene,
-                    has_opacity || filter.is_some() || backdrop_filter.is_some(),
+                    has_opacity || has_filter,
                     BlendMode::default(),
                     opacity,
-                    cx.transform,
-                    &effect_layer_clip,
+                    if has_filter { cx.transform } else { Affine::IDENTITY },
+                    if has_filter { &effect_layer_clip } else { &window },
                     filter,
                     backdrop_filter,
                     |scene| {
-                        if let Some((top, legend)) = node.legend_gap() {
+                        if let Some((top, legend)) = node.legend_gap().filter(|_| !is_hidden) {
                             cx.draw_around_legend(scene, top, legend);
                         } else {
                             let is_native = paints_own_box && cx.draw_native_box(scene);
@@ -695,7 +670,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                 cx.draw_background(scene);
                                 cx.draw_inset_box_shadow(scene);
                             }
-                            cx.draw_table_row_backgrounds(scene);
+                            if is_meant {
+                                cx.draw_table_row_backgrounds(scene);
+                            }
                             // The table draws the lines that its cells share.
                             if paints_own_box && cx.node.collapsed_border.get().is_none() {
                                 cx.draw_border(scene);
@@ -714,7 +691,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                         // Clip layer if box requires clipping. Opacity set to 1.0
                         self.layer_manager.maybe_with_layer(
                             scene,
-                            should_clip,
+                            should_clip && is_meant,
                             BlendMode::default(),
                             1.0, // opacity
                             cx.transform,
@@ -726,6 +703,13 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                 // scrolled. `content_position` is applied on top of `cx.transform`, so it is
                                 // not offset as well.
                                 cx.transform = self.scrolled_transform(node, cx.transform);
+                                if !is_meant {
+                                    return cx.draw_children(scene, cx.transform, clip_rect, part);
+                                }
+                                if is_hidden {
+                                    cx.draw_inline_layout(scene, content_position);
+                                    return cx.draw_children(scene, cx.transform, child_clip_rect, inner_part);
+                                }
                                 cx.draw_image(scene);
                                 #[cfg(feature = "svg")]
                                 cx.draw_svg(scene);
@@ -737,10 +721,14 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                 cx.draw_inline_layout(scene, content_position);
                                 cx.draw_marker(scene, content_position);
                                 cx.draw_label(scene, content_position);
-                                cx.draw_children(scene, cx.transform, child_clip_rect);
+                                cx.draw_children(scene, cx.transform, child_clip_rect, inner_part);
                                 cx.draw_table_borders(scene);
                             },
                         );
+
+                        if inner_part != part {
+                            cx.draw_children(scene, cx.transform, clip_rect, Part::Leaving);
+                        }
 
                         // Overlay scrollbars, drawn unscrolled above the
                         // clipped content.
@@ -770,12 +758,13 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         node_id: NodeId,
         parent_style_transform: Affine,
         clip_rect: Rect,
+        part: Part,
     ) {
         let node = &self.dom.as_ref().tree()[node_id];
 
         match &node.data {
             NodeData::Element(_) | NodeData::AnonymousBlock(_) => {
-                self.render_element(scene, node_id, parent_style_transform, clip_rect)
+                self.render_element(scene, node_id, parent_style_transform, clip_rect, part)
             }
             NodeData::Text(TextNodeData { .. }) => {
                 // Text nodes should never be rendered directly
@@ -1350,27 +1339,49 @@ impl ElementCx<'_, '_> {
         }
     }
 
+    /// Draws a box that stands in this stacking context from deeper down, cut off by the boxes between the two.
+    fn render_hoisted(&self, scene: &mut impl PaintScene, id: NodeId, at: kurbo::Vec2, transform: Affine, clip_rect: Rect, part: Part) {
+        let tree = self.node.tree();
+        let clips = blitz_dom::clip::clips_between(tree, self.node.id, id);
+        let mut pushed = 0;
+        for (clip, at) in &clips {
+            let Some(styles) = tree[*clip].primary_styles() else { continue };
+            let frame = create_css_rect(&styles, tree[*clip].final_layout(), self.scale);
+            let shape = overflow_clip_shape(&frame, tree[*clip].clipped_axes());
+            let place = transform.pre_translate(kurbo::Vec2 { x: f64::from(at.x) * self.scale, y: f64::from(at.y) * self.scale });
+            let is_pushed = self.context.layer_manager.maybe_push_layer(scene, true, BlendMode::default(), 1.0, place, &shape, None, None);
+            pushed += usize::from(is_pushed);
+        }
+        let splits = pushed > 0 && part == Part::All && tree[id].flags.holds_leaving();
+        let inner_part = if splits { Part::Staying } else { part };
+        self.render_node(scene, id, transform.pre_translate(at), clip_rect, inner_part);
+        for _ in 0..pushed {
+            self.context.layer_manager.maybe_pop_layer(scene, true);
+        }
+        if splits {
+            self.render_node(scene, id, transform.pre_translate(at), clip_rect, Part::Leaving);
+        }
+    }
+
     fn draw_children(
         &self,
         scene: &mut impl PaintScene,
         parent_style_transform: Affine,
         clip_rect: Rect,
+        part: Part,
     ) {
+        let tree = self.node.tree();
         // Negative z_index hoisted nodes
 
         if let Some(hoisted) = &self.node.stacking_context {
             for hoisted_child in hoisted.neg_z_hoisted_children() {
+                let Some(part) = tree.get(hoisted_child.node_id).and_then(|child| part.of(hoisted_child.leaves, child)) else { continue };
                 let position = hoisted_child.position(self.node.tree(), self.node.id);
                 let pos = kurbo::Vec2 {
                     x: position.x as f64 * self.scale,
                     y: position.y as f64 * self.scale,
                 };
-                self.render_node(
-                    scene,
-                    hoisted_child.node_id,
-                    parent_style_transform.pre_translate(pos),
-                    clip_rect,
-                );
+                self.render_hoisted(scene, hoisted_child.node_id, pos, parent_style_transform, clip_rect, part);
             }
         }
 
@@ -1382,6 +1393,7 @@ impl ElementCx<'_, '_> {
                 // scroll (applied in `paint_scene`). A fixed box contained by a
                 // transformed ancestor scrolls with it like any out-of-flow box.
                 let child = &self.context.dom.as_ref().tree()[*child_id];
+                let Some(part) = part.of(false, child) else { continue };
                 let child_transform = if child.position() == Position::Fixed
                     && Some(self.node.id) == self.context.root_element_id
                 {
@@ -1398,24 +1410,20 @@ impl ElementCx<'_, '_> {
                 } else {
                     parent_style_transform
                 };
-                self.render_node(scene, *child_id, child_transform, clip_rect);
+                self.render_node(scene, *child_id, child_transform, clip_rect, part);
             }
         }
 
         // Positive z_index hoisted nodes
         if let Some(hoisted) = &self.node.stacking_context {
             for hoisted_child in hoisted.pos_z_hoisted_children() {
+                let Some(part) = tree.get(hoisted_child.node_id).and_then(|child| part.of(hoisted_child.leaves, child)) else { continue };
                 let position = hoisted_child.position(self.node.tree(), self.node.id);
                 let pos = kurbo::Vec2 {
                     x: position.x as f64 * self.scale,
                     y: position.y as f64 * self.scale,
                 };
-                self.render_node(
-                    scene,
-                    hoisted_child.node_id,
-                    parent_style_transform.pre_translate(pos),
-                    clip_rect,
-                );
+                self.render_hoisted(scene, hoisted_child.node_id, pos, parent_style_transform, clip_rect, part);
             }
         }
     }
@@ -1717,10 +1725,10 @@ const UNCLIPPED_REACH: f64 = 1.0e6;
 /// that does not clip.
 fn overflow_clip_shape(
     frame: &CssBox,
-    clipped_axes: BlitzPoint<bool>,
+    clipped_axes: blitz_dom::Point<bool>,
 ) -> anyrender::NonUniformRoundedRect {
     match clipped_axes {
-        BlitzPoint { x: true, y: false } => {
+        blitz_dom::Point { x: true, y: false } => {
             let rect = frame.padding_box();
             Rect::new(
                 rect.x0,
@@ -1730,7 +1738,7 @@ fn overflow_clip_shape(
             )
             .into()
         }
-        BlitzPoint { x: false, y: true } => {
+        blitz_dom::Point { x: false, y: true } => {
             let rect = frame.padding_box();
             Rect::new(
                 rect.x0 - UNCLIPPED_REACH,

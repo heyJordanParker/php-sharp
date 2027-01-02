@@ -1,0 +1,146 @@
+overflow:hidden /  t--- t--- t--- tttt
+overflow:hidden / position:relative t--- t--- t--- tttt
+overflow:hidden / position:relative;z-index:1 t--- t--- t--- tttt
+overflow:hidden / position:relative;z-index:-1 w--- w--- w--- tttt
+overflow:hidden / opacity:.5 t--- t--- t--- tttt
+overflow:hidden / transform:translate(0) t--- t--- t--- tttt
+overflow:hidden / position:absolute tttt t--- tttt tttt
+overflow:hidden / position:absolute;z-index:1 tttt t--- tttt tttt
+overflow:hidden / position:fixed tttt tttt tttt tttt
+overflow:hidden / float:left t--- t--- t--- tttt
+overflow:hidden / position:sticky;top:0 t--- t--- t--- tttt
+overflow:auto /  t--- t--- t--- tttt
+overflow:auto / position:relative t--- t--- t--- tttt
+overflow:auto / position:relative;z-index:1 t--- t--- t--- tttt
+overflow:auto / position:relative;z-index:-1 w--- w--- w--- tttt
+overflow:auto / opacity:.5 t--- t--- t--- tttt
+overflow:auto / transform:translate(0) t--- t--- t--- tttt
+overflow:auto / position:absolute tttt t--- tttt tttt
+overflow:auto / position:absolute;z-index:1 tttt t--- tttt tttt
+overflow:auto / position:fixed tttt tttt tttt tttt
+overflow:auto / float:left t--- t--- t--- tttt
+overflow:auto / position:sticky;top:0 t--- t--- t--- tttt
+overflow:hidden;position:relative /  t--- t--- t--- t---
+overflow:hidden;position:relative / position:relative t--- t--- t--- t---
+overflow:hidden;position:relative / position:relative;z-index:1 t--- t--- t--- t---
+overflow:hidden;position:relative / position:relative;z-index:-1 w--- w--- w--- t---
+overflow:hidden;position:relative / opacity:.5 t--- t--- t--- t---
+overflow:hidden;position:relative / transform:translate(0) t--- t--- t--- t---
+overflow:hidden;position:relative / position:absolute t--- t--- t--- t---
+overflow:hidden;position:relative / position:absolute;z-index:1 t--- t--- t--- t---
+overflow:hidden;position:relative / position:fixed tttt tttt tttt tttt
+overflow:hidden;position:relative / float:left t--- t--- t--- t---
+overflow:hidden;position:relative / position:sticky;top:0 t--- t--- t--- t---
+overflow:clip /  t--- t--- t--- tttt
+overflow:clip / position:relative t--- t--- t--- tttt
+overflow:clip / position:relative;z-index:1 t--- t--- t--- tttt
+overflow:clip / position:relative;z-index:-1 w--- w--- w--- tttt
+overflow:clip / opacity:.5 t--- t--- t--- tttt
+overflow:clip / transform:translate(0) t--- t--- t--- tttt
+overflow:clip / position:absolute tttt t--- tttt tttt
+overflow:clip / position:absolute;z-index:1 tttt t--- tttt tttt
+overflow:clip / position:fixed tttt tttt tttt tttt
+overflow:clip / float:left t--- t--- t--- tttt
+overflow:clip / position:sticky;top:0 t--- t--- t--- tttt
+overflow-x:clip /  tt-- tt-- tt-- tttt
+overflow-x:clip / position:relative tt-- tt-- tt-- tttt
+overflow-x:clip / position:relative;z-index:1 tt-- tt-- tt-- tttt
+overflow-x:clip / position:relative;z-index:-1 ww-- ww-- ww-- tttt
+overflow-x:clip / opacity:.5 tt-- tt-- tt-- tttt
+overflow-x:clip / transform:translate(0) tt-- tt-- tt-- tttt
+overflow-x:clip / position:absolute tttt tt-- tttt tttt
+overflow-x:clip / position:absolute;z-index:1 tttt tt-- tttt tttt
+overflow-x:clip / position:fixed tttt tttt tttt tttt
+overflow-x:clip / float:left tt-- tt-- tt-- tttt
+overflow-x:clip / position:sticky;top:0 tt-- tt-- tt-- tttt
+overflow-y:clip /  t-t- t-t- t--- tttt
+overflow-y:clip / position:relative t-t- t-t- t--- tttt
+overflow-y:clip / position:relative;z-index:1 t-t- t-t- t--- tttt
+overflow-y:clip / position:relative;z-index:-1 w--- w--- w--- tttt
+overflow-y:clip / opacity:.5 t-t- t-t- t--- tttt
+overflow-y:clip / transform:translate(0) t-t- t-t- t--- tttt
+overflow-y:clip / position:absolute tttt t-t- tttt tttt
+overflow-y:clip / position:absolute;z-index:1 tttt t-t- tttt tttt
+overflow-y:clip / position:fixed tttt tttt tttt tttt
+overflow-y:clip / float:left t-t- t-t- t--- tttt
+overflow-y:clip / position:sticky;top:0 t-t- t-t- t--- tttt
+contain:paint /  t--- t--- t--- t---
+contain:paint / position:relative t--- t--- t--- t---
+contain:paint / position:relative;z-index:1 t--- t--- t--- t---
+contain:paint / position:relative;z-index:-1 w--- w--- w--- t---
+contain:paint / opacity:.5 t--- t--- t--- t---
+contain:paint / transform:translate(0) t--- t--- t--- t---
+contain:paint / position:absolute t--- t--- t--- t---
+contain:paint / position:absolute;z-index:1 t--- t--- t--- t---
+contain:paint / position:fixed t--- t--- t--- t---
+contain:paint / float:left t--- t--- t--- t---
+contain:paint / position:sticky;top:0 t--- t--- t--- t---
+clip-path:inset(0) /  t--- t--- t--- t---
+clip-path:inset(0) / position:relative t--- t--- t--- t---
+clip-path:inset(0) / position:relative;z-index:1 t--- t--- t--- t---
+clip-path:inset(0) / position:relative;z-index:-1 w--- w--- w--- t---
+clip-path:inset(0) / opacity:.5 t--- t--- t--- t---
+clip-path:inset(0) / transform:translate(0) t--- t--- t--- t---
+clip-path:inset(0) / position:absolute t--- t--- t--- t---
+clip-path:inset(0) / position:absolute;z-index:1 t--- t--- t--- t---
+clip-path:inset(0) / position:fixed t--- t--- t--- t---
+clip-path:inset(0) / float:left t--- t--- t--- t---
+clip-path:inset(0) / position:sticky;top:0 t--- t--- t--- t---
+overflow:hidden;opacity:.9 /  t--- t--- t--- tttt
+overflow:hidden;opacity:.9 / position:relative t--- t--- t--- tttt
+overflow:hidden;opacity:.9 / position:relative;z-index:1 t--- t--- t--- tttt
+overflow:hidden;opacity:.9 / position:relative;z-index:-1 w--- w--- w--- tttt
+overflow:hidden;opacity:.9 / opacity:.5 t--- t--- t--- tttt
+overflow:hidden;opacity:.9 / transform:translate(0) t--- t--- t--- tttt
+overflow:hidden;opacity:.9 / position:absolute tttt t--- tttt tttt
+overflow:hidden;opacity:.9 / position:absolute;z-index:1 tttt t--- tttt tttt
+overflow:hidden;opacity:.9 / position:fixed tttt tttt tttt tttt
+overflow:hidden;opacity:.9 / float:left t--- t--- t--- tttt
+overflow:hidden;opacity:.9 / position:sticky;top:0 t--- t--- t--- tttt
+overflow:hidden;border-radius:10px;position:relative /  t--- t--- t--- t---
+overflow:hidden;border-radius:10px;position:relative / position:relative t--- t--- t--- t---
+overflow:hidden;border-radius:10px;position:relative / position:relative;z-index:1 t--- t--- t--- t---
+overflow:hidden;border-radius:10px;position:relative / position:relative;z-index:-1 w--- w--- w--- t---
+overflow:hidden;border-radius:10px;position:relative / opacity:.5 t--- t--- t--- t---
+overflow:hidden;border-radius:10px;position:relative / transform:translate(0) t--- t--- t--- t---
+overflow:hidden;border-radius:10px;position:relative / position:absolute t--- t--- t--- t---
+overflow:hidden;border-radius:10px;position:relative / position:absolute;z-index:1 t--- t--- t--- t---
+overflow:hidden;border-radius:10px;position:relative / position:fixed tttt tttt tttt tttt
+overflow:hidden;border-radius:10px;position:relative / float:left t--- t--- t--- t---
+overflow:hidden;border-radius:10px;position:relative / position:sticky;top:0 t--- t--- t--- t---
+border-radius:25px iiiiiiiiiiiii|iiiiiiiiiiiii|iiiiiiiiiiiii|iiiiiiiiiiiii|iiiiiiiiiiiii|iiiiiiiiiiiii|iiiiiiiiiiiii|
+border-radius:50% iiiiiiiiiiiii|iiiiiiiiiiiii|iiiiiiiiiiiii|iiiiiiiiiiiii|iiiiiiiiiiiii|iiiiiiiiiiiii|iiiiiiiiiiiii|
+border-radius:0 40px iiiiiiiiiiiii|iiiiiiiiiiiii|iiiiiiiiiiiii|iiiiiiiiiiiii|iiiiiiiiiiiii|iiiiiiiiiiiii|iiiiiiiiiiiii|
+border-radius:100px/20px iiiiiiiiiiiii|iiiiiiiiiiiii|iiiiiiiiiiiii|iiiiiiiiiiiii|iiiiiiiiiiiii|iiiiiiiiiiiii|iiiiiiiiiiiii|
+clip-path:circle(20px) -------------|------ii-----|-----iii-----|-----iii-----|-----iii-----|------ii-----|-------------|
+clip-path:circle(20px at 0 0) ii-----------|ii-----------|i------------|-------------|-------------|-------------|-------------|
+clip-path:ellipse(40px 10px) -------------|-------------|-----iiii----|---iiiiiii---|-----iiii----|-------------|-------------|
+clip-path:polygon(0 0, 100% 0, 0 100%) iiiiiiiiiiiii|iiiiiiiiiii--|iiiiiiiii----|iiiiiii------|iiiii--------|iii----------|i------------|
+clip-path:inset(10px 20px round 5px) -------------|-------------|--iiiiiiiii--|--iiiiiiiii--|--iiiiiiiii--|-------------|-------------|
+clip-path:path('M0 0H50V25H0z') iiiii--------|iiiii--------|iiiii--------|-------------|-------------|-------------|-------------|
+position:absolute;clip:rect(0, 30px, 20px, 10px) -ii----------|-ii----------|-ii----------|-------------|-------------|-------------|-------------|
+border-radius:25px;overflow:hidden;border:10px solid --tttttttttt-|-tttttttttttt|tiiiiiiiiiiit|tiiiiiiiiiiit|tiiiiiiiiiiit|-ttttttttttt-|--ttttttttt--|
+scrolled w1 w1 -
+scrolled 50 w1 w2 -
+not its own a f
+body { overflow: hidden } 30 1370 500 t last 1370 1400 1280 1280
+500 500 0 0 last
+20 0 html hidden visible
+body { overflow-x: hidden } 30 1370 500 t last 1370 1400 1280 1280
+500 500 0 0 last
+20 0 html hidden auto visible
+html, body { height: 100%; overflow-x: hidden } 0 720 500 t last 1400 720 1280 1280
+0 0 0 500 t
+0 30 html hidden auto hidden auto
+html, body { height: 100% } body { overflow: auto } 30 720 500 t last 1370 1400 1280 1280
+500 500 0 0 last
+20 0 html auto visible
+html { overflow: hidden } body { overflow: hidden; height: 50px } 0 50 500 - - 1400 720 1280 1280
+0 0 0 500 -
+0 30 html hidden hidden
+html { overflow-y: scroll } body { overflow-x: hidden; height: 50px } 0 50 500 - - 1400 720 1280 1280
+0 0 0 500 -
+0 30 html hidden auto auto scroll
+body { height: 50px; overflow: hidden } 30 50 500 t last 1370 1400 1280 1280
+500 500 0 0 last
+20 0 html hidden visible
