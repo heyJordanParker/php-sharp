@@ -94,6 +94,8 @@ pub(crate) struct Changes {
     outside: BTreeSet<PathBuf>,
     /// Each path of the last save, with its status before the build of it started.
     saved: BTreeMap<PathBuf, Option<Status>>,
+    /// A file `sharp` wrote itself after the last build started, with what it wrote, which no event on it saves anew.
+    written: Option<(PathBuf, Vec<u8>)>,
     /// The modification time of a file made when the last build started.
     started: Option<i64>,
     outside_watch: Option<Box<dyn notify::Watcher + Send>>,
@@ -177,6 +179,7 @@ impl Changes {
             hosts_code: Vec::new(),
             outside: BTreeSet::new(),
             saved: BTreeMap::new(),
+            written: None,
             started: None,
             configuration: configuration.clone(),
             settings,
@@ -198,6 +201,20 @@ impl Changes {
         let status = ForegroundProcess::spawn(&mut command).map_err(run)?.wait();
 
         Ok(status.map_err(run)?.success())
+    }
+
+    /// Runs `write`, and takes a change it makes to the project's file `name` for its own, not for somebody's save.
+    pub(crate) fn writing<T>(&mut self, name: &str, write: impl FnOnce() -> T) -> T {
+        let file = self.root.join(name);
+        let before = std::fs::read(&file).ok();
+        let result = write();
+        if let Ok(after) = std::fs::read(&file)
+            && before.as_ref() != Some(&after)
+        {
+            self.written = Some((file, after));
+        }
+
+        result
     }
 
     /// Reads what the build that just ended read, from its record. A build that left no record leaves the last one's
@@ -410,6 +427,9 @@ impl Changes {
                         || (entries && path.parent().is_some_and(|folder| self.hosts_read.contains(folder)))
                         || self.sources.classify(path, &folders).is_some())
                     && !self.saved.get(*path).is_some_and(|kept| brings_nothing(*kept, status_of(path), self.started))
+                    && !self.written.as_ref().is_some_and(|(file, contents)| {
+                        file == *path && std::fs::read(file).is_ok_and(|found| found == *contents)
+                    })
             })
             .cloned()
     }

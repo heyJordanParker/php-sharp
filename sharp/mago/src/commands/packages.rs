@@ -1,6 +1,7 @@
 //! `sharp restore` of a project whose `sharp.toml` lists its packages: it hands what the file says, and what the engine
 //! is, to `mago-packages`.
 
+use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -28,6 +29,7 @@ use mago_database::workspace::normalized;
 use mago_database::workspace::relative;
 use mago_packages::install::Store;
 use mago_packages::lock::Lock;
+use mago_packages::lock::sha256;
 use mago_packages::login::Logins;
 use mago_packages::restore::LOCK;
 use mago_packages::restore::Mode;
@@ -70,6 +72,61 @@ const PLATFORM: &str = include_str!("platform.php");
 /// With what `sharp` prints when the project can't be restored.
 pub fn restore(workspace: &Path, packages: &Packages, mode: Mode) -> Result<(), String> {
     report(&restored(workspace, packages, mode, Update::Nothing, false, this_platform())?);
+
+    Ok(())
+}
+
+/// Installs what the project in `workspace` lists and lacks, as a clone lacks all of it, and prints what it did when
+/// that was anything.
+///
+/// It restores only when `vendor/` is gone, or `sharp.toml` or `sharp.lock` changed since it last did: a restore on
+/// every build would copy each folder package anew, which `sharp watch` would take for a save.
+///
+/// # Errors
+///
+/// As [`restore`].
+pub fn restore_missing(workspace: &Path) -> Result<(), String> {
+    let Some(packages) = mago_database::project::read_packages(workspace)? else {
+        // Composer installs those of a composer.json beside sharp.toml, which a project with a vendor/ has had done.
+        let listed = [mago_database::project::FILE, "composer.json"].iter().all(|file| workspace.join(file).is_file());
+        let lacks = listed && !workspace.join("vendor").is_dir();
+        if lacks && Install::find()?.composer(workspace, &["install"]) != ExitCode::SUCCESS {
+            return Err("Composer can't install the packages composer.json lists.".to_owned());
+        }
+
+        return Ok(());
+    };
+    let root = match scope(workspace)? {
+        Scope::Root(found) | Scope::Member(found, _) => found.root,
+        // A project that lists no package lacks none, and gets no vendor/.
+        Scope::Alone(_) if packages.dependencies.is_empty() && !workspace.join("vendor").is_dir() => return Ok(()),
+        Scope::Alone(_) => workspace.to_path_buf(),
+    };
+    // What a restore was made from: the files that set the project, and the lock.
+    let state = || {
+        let mut files = mago_database::workspace::files_read(workspace);
+        files.extend([workspace.join(mago_database::project::FILE), root.join(LOCK)]);
+        let held: Vec<u8> = files.iter().flat_map(|file| fs::read(file).unwrap_or_default()).collect();
+
+        sha256(&held)
+    };
+    let stamp = workspace.join("vendor/composer/sharp-restored");
+    if fs::read_to_string(&stamp).is_ok_and(|held| held == state()) {
+        return Ok(());
+    }
+    let done = restored(workspace, &packages, Mode::Update, Update::Nothing, false, this_platform())?;
+    let written = |error: std::io::Error| format!("error: {} can't be written: {error}.", stamp.display());
+    if let Some(folder) = stamp.parent() {
+        fs::create_dir_all(folder).map_err(written)?;
+    }
+    fs::write(&stamp, state()).map_err(written)?;
+    let changed = match &done {
+        Report::One(one) => one.locked.is_some() || one.installed > 0,
+        Report::Many(many) => many.locked.is_some() || many.installed.iter().any(|(_, installed)| *installed > 0),
+    };
+    if changed {
+        report(&done);
+    }
 
     Ok(())
 }

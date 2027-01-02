@@ -123,6 +123,7 @@ impl BuildCommand {
         let summary = outcome.summary.take();
         let files = outcome.carries.files.take().filter(|_| whole_project);
         let tests = outcome.carries.tests.take();
+        let migrated = outcome.carries.migrated;
         if outcome.exit_code != ExitCode::SUCCESS {
             return Ok(outcome);
         }
@@ -145,6 +146,7 @@ impl BuildCommand {
             GuardCommand { path, stdin_input, reporting, ends_without_rules: true, files, ..GuardCommand::default() };
         let mut outcome = guard.execute(configuration, color_choice)?;
         outcome.carries.tests = tests;
+        outcome.carries.migrated = migrated;
         if let Some(summary) = summary.filter(|_| outcome.exit_code == ExitCode::SUCCESS) {
             tracing::info!("{summary}");
         }

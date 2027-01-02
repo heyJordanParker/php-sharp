@@ -17,6 +17,7 @@ use mago_names::binding::Binding;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
+use mago_span::Span;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::StaticMethodCall;
@@ -294,17 +295,7 @@ pub(crate) fn analyze_static_method_call<'ctx, 'arena>(
             .has_attribute(context.codebase, word(STARTS_LISTENER))
             .then(|| display_member(context, *class, metadata.original_name))
     });
-    let parser = invocation_targets.iter().filter(|_| context.dialect.is_sharp()).find_map(|target| {
-        let InvocationTarget::FunctionLike { identifier: FunctionLikeIdentifier::Method(class, _), metadata, .. } =
-            target
-        else {
-            return None;
-        };
-
-        metadata
-            .has_attribute(context.codebase, word(PARSES_TYPE_ARGUMENT))
-            .then(|| display_member(context, *class, metadata.original_name))
-    });
+    let parser = parser_of(context, &invocation_targets);
 
     let protected_cookie = invocation_targets.iter().filter(|_| context.dialect.is_sharp()).find_map(|target| {
         let InvocationTarget::FunctionLike { identifier: FunctionLikeIdentifier::Method(class, _), metadata, .. } =
@@ -391,16 +382,8 @@ pub(crate) fn analyze_static_method_call<'ctx, 'arena>(
         check_events_on(context, &starter, &listened.clone(), at);
     }
 
-    if let Some(parser) = parser
-        && let Some(parsed) = artifacts
-            .inferred_type_arguments
-            .get(&(call.span.start.offset, call.span.end.offset))
-            .and_then(|t| t.first())
-        && (type_arguments.is_some() || !parsed.is_mixed())
-    {
-        let parsed = parsed.clone();
-        check_parsed_type_argument(context, &parser, &parsed, call.span);
-        record_parse_fields_in(context.codebase, block_context, artifacts, &parsed, &mut Vec::new());
+    if let Some(parser) = parser {
+        check_parser_call(context, block_context, artifacts, &parser, type_arguments.is_some(), call.span);
     }
 
     if let Some(member) = protected_cookie
@@ -577,6 +560,46 @@ fn unwritable_json(context: &Context<'_, '_>, value: &TUnion, visiting: &mut Vec
         }
         _ => None,
     })
+}
+
+/// The method among `targets` the standard library marks `ParsesTypeArgument`, as messages name it, in a PHP# file.
+pub(crate) fn parser_of(context: &Context<'_, '_>, targets: &[InvocationTarget<'_>]) -> Option<String> {
+    targets.iter().filter(|_| context.dialect.is_sharp()).find_map(|target| {
+        let InvocationTarget::FunctionLike { identifier: FunctionLikeIdentifier::Method(class, _), metadata, .. } =
+            target
+        else {
+            return None;
+        };
+
+        metadata
+            .has_attribute(context.codebase, word(PARSES_TYPE_ARGUMENT))
+            .then(|| display_member(context, *class, metadata.original_name))
+    })
+}
+
+/// Checks the type argument of the call at `span` of `parser`, which [`parser_of`] found, and records the fields it
+/// reads as used. `written` is true when the call writes its type argument. A type argument neither written nor
+/// inferred is `missing-template-parameter`'s to report.
+pub(crate) fn check_parser_call(
+    context: &mut Context<'_, '_>,
+    block_context: &BlockContext<'_>,
+    artifacts: &mut AnalysisArtifacts,
+    parser: &str,
+    written: bool,
+    span: Span,
+) {
+    let Some(parsed) = artifacts
+        .inferred_type_arguments
+        .get(&(span.start.offset, span.end.offset))
+        .and_then(|arguments| arguments.first())
+        .filter(|parsed| written || !parsed.is_mixed())
+        .cloned()
+    else {
+        return;
+    };
+
+    check_parsed_type_argument(context, parser, &parsed, span);
+    record_parse_fields_in(context.codebase, block_context, artifacts, &parsed, &mut Vec::new());
 }
 
 /// Records, as uses from the code `block_context` runs, the fields `parse` reads of each PHP# struct or class `value`

@@ -35,6 +35,8 @@ pub(crate) struct Carries {
     pub(crate) files: Option<Arc<[Arc<File>]>>,
     /// Each test with the hash of what it can reach, for a `sharp test`.
     pub(crate) tests: Option<Vec<TestHash>>,
+    /// For a `sharp test`, [`mago_analyzer::reach::Walked::migrated`].
+    pub(crate) migrated: u64,
 }
 
 /// The database of the `files` an analysis read that `orchestrator`'s own walk of `workspace` lists.

@@ -1,12 +1,14 @@
 //! `sharp.lock`: the exact packages a project restores, and the hash of each one's files.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::Path;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use mago_conda::Program;
 use mago_database::project::PLATFORMS;
 use mago_database::project::closeness;
 use serde::Deserialize;
@@ -158,12 +160,162 @@ pub struct Environment {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lock {
-    version: u32,
+    pub(crate) version: u32,
     pub environments: BTreeMap<String, Environment>,
     pub packages: Vec<Package>,
+    /// Each server the project runs on, by its program's name: the conda packages it takes on each of [`PLATFORMS`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub servers: BTreeMap<String, BTreeMap<String, Vec<Program>>>,
+    /// Each program that comes from its maker's archive, by its name: the archive of each platform that has one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub archives: BTreeMap<String, BTreeMap<String, Archive>>,
+}
+
+/// The SHA-256 of `bytes`, as the lock writes one.
+#[must_use]
+pub fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().fold(String::new(), |mut hex, byte| {
+        // Writing to a text never fails.
+        let _ = write!(hex, "{byte:02x}");
+
+        hex
+    })
+}
+
+/// An archive as the lock pins it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Archive {
+    pub url: String,
+    pub sha256: String,
 }
 
 impl Lock {
+    /// The packages the server `name` takes on `platform`, or `None` when the lock pins no such server there.
+    #[must_use]
+    pub fn server(&self, name: &str, platform: &str) -> Option<&[Program]> {
+        self.servers.get(name)?.get(platform).map(Vec::as_slice)
+    }
+
+    /// Pins the server `name` and its `extensions` for each of [`PLATFORMS`], so one lock holds the same versions on
+    /// every computer. What the lock holds stays while it fits `constraints`, whatever `channel` has since, and the
+    /// server stays at its version when an extension joins it and fits that one. True when the lock changed.
+    ///
+    /// # Errors
+    ///
+    /// When `channel` doesn't answer, or has no versions of them that fit.
+    pub fn pin_server(
+        &mut self,
+        name: &str,
+        extensions: &[String],
+        constraints: &[(String, String)],
+        channel: &str,
+        cache: &Path,
+    ) -> Result<bool, String> {
+        let listed: Vec<(String, Option<String>)> = std::iter::once(name)
+            .chain(extensions.iter().map(String::as_str))
+            .map(|name| (name.to_owned(), None))
+            .collect();
+        let listed = PLATFORMS.into_iter().map(|platform| (platform, listed.clone())).collect();
+
+        self.pin_programs(name, &listed, constraints, channel, cache)
+    }
+
+    /// Pins under `key` the programs `listed` names for each platform, each with the range it takes if any, as
+    /// [`Lock::pin_server`] pins a server and its extensions.
+    ///
+    /// # Errors
+    ///
+    /// When `channel` doesn't answer, or has no versions of them that fit.
+    pub fn pin_programs(
+        &mut self,
+        key: &str,
+        listed: &BTreeMap<&str, Vec<(String, Option<String>)>>,
+        constraints: &[(String, String)],
+        channel: &str,
+        cache: &Path,
+    ) -> Result<bool, String> {
+        let specs_of = |name: &str, range: Option<&String>| {
+            let limits = constraints.iter().filter(|(limited, _)| limited == name).map(|(_, range)| range);
+            let specs: Vec<String> = range.into_iter().chain(limits).map(|range| format!("{name} {range}")).collect();
+
+            if specs.is_empty() { vec![name.to_owned()] } else { specs }
+        };
+        let fits = |program: &Program, specs: &[String]| specs.iter().all(|spec| program.fits(spec));
+        let holds = |(platform, names): (&&str, &Vec<(String, Option<String>)>)| {
+            self.server(key, platform).is_some_and(|programs| {
+                names.iter().all(|(name, range)| {
+                    let specs = specs_of(name, range.as_ref());
+
+                    programs.iter().any(|program| program.name() == name && fits(program, &specs))
+                })
+            })
+        };
+        if listed.iter().all(holds) {
+            return Ok(false);
+        }
+
+        let mut held = BTreeMap::new();
+        for (platform, names) in listed {
+            let pick = |specs: &[String]| {
+                let specs: Vec<&str> = specs.iter().map(String::as_str).collect();
+
+                mago_conda::pick(channel, platform, &specs, cache).map_err(|error| error.to_string())
+            };
+            let mut specs = Vec::new();
+            // Each one that still fits stays at its version.
+            let mut versions = Vec::new();
+            for (name, range) in names {
+                let own = specs_of(name, range.as_ref());
+                let locked = self.server(key, platform).into_iter().flatten().find(|program| program.name() == name);
+                if let Some(program) = locked.filter(|program| fits(program, &own)) {
+                    versions.push(format!("{name} =={}", program.version()));
+                }
+                specs.extend(own);
+            }
+            let kept = (!versions.is_empty()).then(|| [specs.clone(), versions].concat());
+            let kept = kept.and_then(|specs| pick(&specs).ok());
+            held.insert(
+                (*platform).to_owned(),
+                match kept {
+                    Some(programs) => programs,
+                    None => pick(&specs)?,
+                },
+            );
+        }
+        self.servers.insert(key.to_owned(), held);
+
+        Ok(true)
+    }
+
+    /// Pins the archive of `name` at each platform's `urls`, with the SHA-256 of what `fetch` gets there. One whose
+    /// address stays keeps the hash it has. True when the lock changed.
+    ///
+    /// # Errors
+    ///
+    /// As `fetch`.
+    pub fn pin_archive(
+        &mut self,
+        name: &str,
+        urls: &BTreeMap<&str, String>,
+        mut fetch: impl FnMut(&str) -> Result<Vec<u8>, String>,
+    ) -> Result<bool, String> {
+        let held = self.archives.get(name);
+        let mut pinned = BTreeMap::new();
+        for (platform, url) in urls {
+            let archive = match held.and_then(|held| held.get(*platform)).filter(|archive| archive.url == *url) {
+                Some(archive) => archive.clone(),
+                None => Archive { url: url.clone(), sha256: sha256(&fetch(url)?) },
+            };
+            pinned.insert((*platform).to_owned(), archive);
+        }
+        if held == Some(&pinned) {
+            return Ok(false);
+        }
+        self.archives.insert(name.to_owned(), pinned);
+
+        Ok(true)
+    }
+
     /// A lock whose default environment holds every one of `packages`.
     #[must_use]
     pub fn new(mut packages: Vec<Package>) -> Self {
@@ -173,7 +325,7 @@ impl Lock {
         let environments = BTreeMap::from([(DEFAULT.to_owned(), environment)]);
         let version = if packages.iter().all(|package| package.target.is_empty()) { FORM } else { PLATFORM_FORM };
 
-        Self { version, environments, packages }
+        Self { version, environments, packages, servers: BTreeMap::new(), archives: BTreeMap::new() }
     }
 
     /// The lock of one project, from the lock of each of [`PLATFORMS`] in their order.
@@ -248,7 +400,7 @@ impl Lock {
             && packages.iter().all(|package| package.target.is_empty());
         let version = if every_platform_takes_all { FORM } else { PLATFORM_FORM };
 
-        Self { version, environments, packages }
+        Self { version, environments, packages, servers: BTreeMap::new(), archives: BTreeMap::new() }
     }
 
     /// The lock of the environment `name` alone, as its project's own lock would be, or `None` when this lock has no

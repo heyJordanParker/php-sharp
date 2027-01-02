@@ -26,6 +26,7 @@ use mago_analyzer::code::IssueCode;
 use mago_analyzer::effects::EffectSummary;
 use mago_analyzer::effects::Effects;
 use mago_analyzer::effects::LibrarySummaries;
+use mago_analyzer::effects::SettingRead;
 use mago_analyzer::effects::groups::SolvedGroups;
 use mago_analyzer::effects::groups::SummaryName;
 use mago_analyzer::external::ExternalAnalysisSession;
@@ -1316,6 +1317,28 @@ impl IncrementalAnalysisService {
         families.sort_by(|a, b| a.class.as_bytes().cmp(b.class.as_bytes()));
 
         families
+    }
+
+    /// Every setting the PHP# files of the last analysis read by a name they write, spec section 29, by file, then by
+    /// place in its file. The standard library's reads are left out.
+    #[must_use]
+    pub fn settings(&self) -> Vec<(FileId, SettingRead)> {
+        let store = self.queries.lock().unwrap_or_else(PoisonError::into_inner);
+        let objects = store.as_ref().map(|store| &store.objects);
+        let mut settings: Vec<(FileId, SettingRead)> = self
+            .file_states
+            .iter()
+            .flat_map(|(file_id, state)| {
+                state
+                    .effect_summaries
+                    .read(objects)
+                    .iter()
+                    .flat_map(|summary| summary.settings.iter().map(|setting| (*file_id, setting.clone())))
+            })
+            .collect();
+        settings.sort_by_key(|(file_id, setting)| (*file_id, setting.span.start.offset));
+
+        settings
     }
 
     /// Every PHP# class with a method marked `[McpTool]`, its own or one it inherits, spec section 29, by its full
