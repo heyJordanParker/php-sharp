@@ -667,7 +667,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         };
         let before = self.current()?;
         let (moves, goes_on) = (self.block("moves"), self.block("goes_on"));
-        self.builder.build_conditional_branch(fits, goes_on, moves)?;
+        self.usually(fits, true, [goes_on, moves])?;
         self.builder.position_at_end(moves);
         let name = format!("sharp_list_{}_{}", if room { "grow" } else { "own" }, element.name);
         let function = self

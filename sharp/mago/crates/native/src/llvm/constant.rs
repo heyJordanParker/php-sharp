@@ -81,7 +81,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let before = self.builder.build_load(pointer, kept, "")?;
         let none = self.builder.build_is_null(before.into_pointer_value(), "")?;
         let read = self.current()?;
-        self.builder.build_conditional_branch(none, makes, made)?;
+        self.usually(none, false, [made, makes])?;
         self.builder.position_at_end(makes);
         let new = match expression {
             Expression::List(element, values) => self.list(*element, values, false)?,

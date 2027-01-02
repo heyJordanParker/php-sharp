@@ -1722,6 +1722,10 @@ struct Layout<'context> {
 /// The bit of an object's count that says it is app state, as sharp/runtime lays the count out.
 const APP: u64 = 1 << 3;
 
+/// How often a branch goes each way where one of them is rare, as `llvm.expect` says it.
+const USUAL: u64 = 2000;
+const RARE: u64 = 1;
+
 /// The object a place's slot is in, and the slot.
 type Placed<'context> = (Option<BasicValueEnum<'context>>, PointerValue<'context>);
 
@@ -2416,11 +2420,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 .map_err(|_| Failure::new("a load takes no ordering"))?;
         }
         let none = self.builder.build_int_compare(IntPredicate::EQ, count, integer.const_zero(), "")?;
-        self.builder.build_conditional_branch(none, goes_on, asks)?;
+        self.usually(none, true, [goes_on, asks])?;
         self.builder.position_at_end(asks);
         let answer = self.builder.build_call(ended, &[], "")?.try_as_basic_value().basic();
         let answer = answer.ok_or(Failure::new("a request says nothing of its end"))?.into_int_value();
-        self.builder.build_conditional_branch(answer, ends, goes_on)?;
+        self.usually(answer, false, [goes_on, ends])?;
         self.builder.position_at_end(ends);
         let message = self.literal(b"Maximum execution time exceeded");
         let exception = self.exception_of(web::ENDED, b"TimeoutException", message)?;
@@ -2529,7 +2533,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         let (asks, goes_on) = (self.block("pending"), self.block("goes_on"));
         let none = self.builder.build_int_compare(IntPredicate::EQ, count, integer.const_zero(), "")?;
-        self.builder.build_conditional_branch(none, goes_on, asks)?;
+        self.usually(none, true, [goes_on, asks])?;
         self.builder.position_at_end(asks);
         let thrown = self.called(self.runtime.pending_take, &[])?.into_pointer_value();
         self.rethrow(thrown)?;
@@ -2987,11 +2991,28 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok((exit, taken))
     }
 
+    /// Goes to the first block where the condition is `expected`, as it is nearly always, and else to the other. LLVM
+    /// writes the other out of the way, so the code that runs lies close together.
+    fn usually(
+        &self,
+        condition: IntValue<'context>,
+        expected: bool,
+        [usual, rare]: [BasicBlock<'context>; 2],
+    ) -> Result<(), Failure> {
+        let (then, otherwise) = if expected { (usual, rare) } else { (rare, usual) };
+        let weight = |of| self.context.i32_type().const_int(if of == usual { USUAL } else { RARE }, false).into();
+        let weights = [self.context.metadata_string("branch_weights").into(), weight(then), weight(otherwise)];
+        self.builder
+            .build_conditional_branch(condition, then, otherwise)?
+            .set_metadata(self.context.metadata_node(&weights), self.context.get_kind_id("prof"))
+            .map_err(|_| Failure::new("a branch takes no metadata"))
+    }
+
     /// Goes on when a call threw nothing, and throws on what it threw.
     fn rethrow(&self, raised: PointerValue<'context>) -> Result<(), Failure> {
         let (throws, goes_on) = (self.block("throws"), self.block("goes_on"));
         let fine = self.builder.build_is_null(raised, "")?;
-        self.builder.build_conditional_branch(fine, goes_on, throws)?;
+        self.usually(fine, true, [goes_on, throws])?;
         self.builder.position_at_end(throws);
         self.raise(raised)?;
         self.builder.position_at_end(goes_on);
@@ -3034,7 +3055,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         });
         let (placing, placed) = (self.block("unplaced"), self.block("placed"));
         let fine = self.builder.build_is_null(thrown, "")?;
-        self.builder.build_conditional_branch(fine, placed, placing)?;
+        self.usually(fine, true, [placed, placing])?;
         self.builder.position_at_end(placing);
         let [path, length] = self.text(site.file.as_bytes());
         let line = self.context.i64_type().const_int(u64::from(site.line), false);
@@ -3680,7 +3701,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         // A negative index is past every length, unsigned.
         let missing = self.builder.build_int_compare(IntPredicate::UGE, index, length, "")?;
         let (fails, goes_on) = (self.block("fails"), self.block("goes_on"));
-        self.builder.build_conditional_branch(missing, fails, goes_on)?;
+        self.usually(missing, false, [goes_on, fails])?;
         self.builder.position_at_end(fails);
         let message = self.called(self.runtime.undefined_key, &[index.into()])?.into_pointer_value();
         let exception = self.thrown(Exception::ArgumentOutOfRange, message)?;
@@ -3828,7 +3849,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let after = match only_where {
             Some(condition) => {
                 let (publishes, after) = (self.block("publishes"), self.block("published"));
-                self.builder.build_conditional_branch(condition, publishes, after)?;
+                self.usually(condition, false, [after, publishes])?;
                 self.builder.position_at_end(publishes);
                 Some(after)
             }
@@ -4342,7 +4363,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// Throws the exception `of` names when `fails` holds.
     fn throw_if(&self, fails: IntValue<'context>, of: (Exception, &str)) -> Result<(), Failure> {
         let (throws, goes_on) = (self.block("throws"), self.block("goes_on"));
-        self.builder.build_conditional_branch(fails, throws, goes_on)?;
+        self.usually(fails, false, [goes_on, throws])?;
         self.builder.position_at_end(throws);
         let exception = self.thrown(of.0, self.literal(of.1.as_bytes()))?;
         self.raise(exception)?;
