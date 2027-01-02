@@ -27,7 +27,6 @@ use crate::value::Keyed;
 use crate::value::List;
 use crate::value::Reference;
 use crate::value::Text;
-use crate::value::alike;
 use crate::wide_loops;
 
 /// The functions of one float that give one.
@@ -1603,7 +1602,7 @@ list_has! {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_has_text(values: ManuallyDrop<List<Text>>, value: ManuallyDrop<Text>) -> bool {
-    values.iter().any(|held| alike(held, &value))
+    crate::list::has_text(&values, &value)
 }
 
 /// A clone of each of `values`, last first.

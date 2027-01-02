@@ -202,3 +202,28 @@ fn ranked(ranks: impl ExactSizeIterator<Item = u64>, descending: bool) -> (Vec<(
 
     (keys, true)
 }
+
+/// Whether one of the texts has the bytes `wanted`.
+#[must_use]
+pub fn has_text(texts: &[Text], wanted: &[u8]) -> bool {
+    match wanted.len() {
+        0..4 => texts.iter().any(|text| **text == *wanted),
+        4..8 => has_ends::<4>(texts, wanted),
+        _ => has_ends::<8>(texts, wanted),
+    }
+}
+
+/// [`has_text`] of `SIZE` bytes or more. The last ones are compared first, as texts that are numbered differ there.
+fn has_ends<const SIZE: usize>(texts: &[Text], wanted: &[u8]) -> bool {
+    let (Some(first), Some(last)) = (wanted.first_chunk::<SIZE>(), wanted.last_chunk::<SIZE>()) else {
+        return false;
+    };
+    let between = wanted.len() > 2 * SIZE;
+
+    texts.iter().any(|text| {
+        text.len() == wanted.len()
+            && text.last_chunk() == Some(last)
+            && text.first_chunk() == Some(first)
+            && (!between || **text == *wanted)
+    })
+}

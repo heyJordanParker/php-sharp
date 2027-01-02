@@ -2219,6 +2219,22 @@ impl Entries {
         None
     }
 
+    /// The value of the `int` `word`, which needs no [`Key`].
+    #[inline]
+    fn value_of(&self, word: i64) -> Option<&Slot> {
+        let word = word.cast_unsigned();
+        let mut place = *self.heads.get(self.chain(word))?;
+        while place != END {
+            let entry = &self.listed[place as usize];
+            if entry.word == word && entry.mark == 0 {
+                return Some(&entry.value);
+            }
+            place = entry.next;
+        }
+
+        None
+    }
+
     /// Adds or replaces the key's value, and gives whether the key is new. The table takes the key and the value.
     fn put(&mut self, key: Key, value: Slot) -> bool {
         let hash = Self::hash(&key);
@@ -3128,7 +3144,8 @@ pub(crate) fn name_key(name: &Text) -> ManuallyDrop<Key> {
     ManuallyDrop::new(Key::Text(unsafe { std::ptr::read(name) }))
 }
 
-/// What the word compiled code passes as a key is, where it is no number: a `string`'s pointer, or an object's.
+/// What the word compiled code passes as a key is: a number, a `string`'s pointer, or an object's.
+const INT: u8 = 0;
 const TEXT: u8 = 1;
 const OBJECT: u8 = 2;
 
@@ -3255,7 +3272,9 @@ pub unsafe extern "C" fn sharp_table_new_any_keyed(
 /// The slot of the key's value, or null when the table has no such key.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_table_find(table: ManuallyDrop<Keyed>, key: i64, kind: u8) -> *const Slot {
-    table.find(&borrowed(kind, key)).map_or(std::ptr::null(), std::ptr::from_ref)
+    let found = if kind == INT { table.entries().value_of(key) } else { table.find(&borrowed(kind, key)) };
+
+    found.map_or(std::ptr::null(), std::ptr::from_ref)
 }
 
 /// Adds or replaces a key of the table the slot holds, which takes the key and the value.

@@ -3,6 +3,7 @@ use std::cmp::Ordering;
 use sharp_runtime::list::distinct_ints;
 use sharp_runtime::list::distinct_texts;
 use sharp_runtime::list::float_rank;
+use sharp_runtime::list::has_text;
 use sharp_runtime::list::int_rank;
 use sharp_runtime::list::order_of;
 use sharp_runtime::list::order_of_texts;
@@ -200,4 +201,23 @@ fn a_queue_moves_few_elements() {
         list.insert(0, next);
     }
     assert_eq!((list.len(), list.first(), list.get(199_999)), (200_004, Some(&199_999), Some(&0)));
+}
+
+#[test]
+fn a_text_is_found_by_every_byte_of_it() {
+    for length in 0..40 {
+        let wanted: Vec<u8> = (0..length).map(|at| b'a' + at % 26).collect();
+        let text = |bytes: &[u8]| Text::new(bytes.to_vec());
+        let mut others = vec![text(&[wanted.as_slice(), b"x"].concat()), text(b"")];
+        for at in 0..wanted.len() {
+            let mut other = wanted.clone();
+            other[at] = b'-';
+            others.push(text(&other));
+        }
+        others.extend(wanted.split_last().map(|(_, rest)| text(rest)));
+
+        assert_eq!(has_text(&others, &wanted), wanted.is_empty(), "{length}");
+        others.push(text(&wanted));
+        assert!(has_text(&others, &wanted), "{length}");
+    }
 }
