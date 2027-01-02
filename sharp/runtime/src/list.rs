@@ -4,6 +4,7 @@ use std::hash::BuildHasher;
 
 use crate::value::TEXT_HASHER;
 use crate::value::Text;
+use crate::value::bytes_rank;
 
 /// The least room [`Seen`] has, a power of two.
 const LEAST: usize = 16;
@@ -121,10 +122,54 @@ pub fn float_rank(key: f64) -> u64 {
 /// The places of the keys in their order, the places of equal ones in theirs. None where they are in order as they are.
 #[must_use]
 pub fn order_of(ranks: impl ExactSizeIterator<Item = u64>, descending: bool) -> Option<Vec<usize>> {
+    let (ranked, moved) = ranked(ranks, descending);
+
+    moved.then(|| ranked.into_iter().map(|(_, place)| place).collect())
+}
+
+/// As [`order_of`], of `string`s by their bytes.
+///
+/// Most texts differ in the eight bytes after what all of them start with, which are a rank. Those of one rank are then
+/// put in order by what follows.
+#[must_use]
+pub fn order_of_texts(keys: &[Text], descending: bool) -> Option<Vec<usize>> {
+    let (first, rest) = keys.split_first()?;
+    let alike = |left: &[u8], right: &[u8]| left.iter().zip(right).take_while(|(one, two)| one == two).count();
+    let start = rest.iter().fold(first.len(), |start, key| alike(&first[..start], key));
+    let (mut ranked, mut moved) = ranked(keys.iter().map(|key| start_rank(&key[start..])), descending);
+    for alike in ranked.chunk_by_mut(|left, right| left.0 == right.0).filter(|alike| alike.len() > 1) {
+        let rest = |place: usize| &keys[place][start..];
+        alike.sort_by(|left, right| {
+            let order = rest(left.1).cmp(rest(right.1));
+
+            if descending { order.reverse() } else { order }
+        });
+        moved |= !alike.is_sorted_by_key(|(_, place)| *place);
+    }
+
+    moved.then(|| ranked.into_iter().map(|(_, place)| place).collect())
+}
+
+/// The first eight bytes as a number, whose order is theirs, with a 0 for each that is missing.
+fn start_rank(text: &[u8]) -> u64 {
+    if let Some(first) = text.first_chunk() {
+        return bytes_rank(*first);
+    }
+
+    let mut first = [0; 8];
+    for (to, byte) in first.iter_mut().zip(text) {
+        *to = *byte;
+    }
+
+    bytes_rank(first)
+}
+
+/// The ranks in their order, each with its place, the places of equal ones in theirs, and whether one moved.
+fn ranked(ranks: impl ExactSizeIterator<Item = u64>, descending: bool) -> (Vec<(u64, usize)>, bool) {
     let flip = if descending { u64::MAX } else { 0 };
     let mut keys: Vec<(u64, usize)> = ranks.zip(0..).map(|(rank, place)| (rank ^ flip, place)).collect();
     if keys.is_sorted_by(|left, right| left.0 <= right.0) {
-        return None;
+        return (keys, false);
     }
     if keys.len() < FEW {
         keys.sort_unstable();
@@ -155,5 +200,5 @@ pub fn order_of(ranks: impl ExactSizeIterator<Item = u64>, descending: bool) -> 
         }
     }
 
-    Some(keys.into_iter().map(|(_, place)| place).collect())
+    (keys, true)
 }

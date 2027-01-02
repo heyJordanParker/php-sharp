@@ -300,6 +300,17 @@ fn set_type(element: Type) -> Type {
     Type::Table { text: element == Type::Text, values: mir::Element::Word }
 }
 
+/// The runtime's call of a PHP function, which reads the number in a part of a text where the part stands, with no text
+/// of its own.
+fn fused(symbol: &'static str, returns: Type, mut values: Vec<mir::Expression>) -> mir::Expression {
+    match values.as_mut_slice() {
+        [mir::Expression::Runtime("sharp_substr", _, part)] if symbol == "sharp_intval" => {
+            mir::Expression::Runtime("sharp_intval_part", returns, std::mem::take(part))
+        }
+        _ => mir::Expression::Runtime(symbol, returns, values),
+    }
+}
+
 fn is_empty(list: mir::Expression) -> mir::Expression {
     let count = Box::new(mir::Expression::Count(Box::new(list)));
 
@@ -3319,6 +3330,15 @@ impl Tables {
                 Some(vec![found(answer(), returned(mir::Expression::Bool(true)))]),
                 vec![returned(mir::Expression::Bool(false))],
             ),
+            (b"all", true) if given == Type::Bool => (
+                Type::Bool,
+                None,
+                Some(vec![found(
+                    mir::Expression::Unary(mir::Unary::Not, Box::new(answer())),
+                    returned(mir::Expression::Bool(false)),
+                )]),
+                vec![returned(mir::Expression::Bool(true))],
+            ),
             (b"sumOf", true) if matches!(given, Type::Int | Type::Float) => (
                 given,
                 Some(if given == Type::Int { mir::Expression::Int(0) } else { mir::Expression::Float(0.0) }),
@@ -3381,13 +3401,13 @@ impl Tables {
             }
             (b"associateBy" | b"groupBy", true) if let Some(symbol) = by_keys(element, given, name == b"groupBy") => {
                 let values = if name == b"groupBy" { mir::Element::Counted } else { element.element() };
-                let gives = Type::Table { text: given == Type::Text, values };
-                let gathered = mir::Expression::Runtime(symbol, gives, vec![*read(list), *read(result)]);
+                let kind_of_whole = Type::Table { text: given == Type::Text, values };
+                let whole = mir::Expression::Runtime(symbol, kind_of_whole, vec![*read(list), *read(result)]);
                 (
                     Type::List(given.element()),
                     Some(mir::Expression::List(given.element(), Vec::new())),
                     Some(vec![mir::Statement::Append(mir::Place::Local(result), answer())]),
-                    vec![returned(gathered)],
+                    vec![returned(whole)],
                 )
             }
             (b"associateBy", true) => {
@@ -4081,23 +4101,84 @@ impl Tables {
         Some(self.written("order", 2, vec![tuple, tuple, Type::Int], Type::Int, body))
     }
 
+    /// The function that sorts a `List` of the pairs of the `class` by the tuple each holds first, or none for a tuple of
+    /// other than `int`s, `float`s and `string`s. It takes the pairs, then an `int` it reads nothing of.
+    ///
+    /// It sorts by the tuple's last part first. Each sort keeps equal values in their order, so the order of the parts
+    /// after one stands where that one is equal.
+    fn sort_by_parts(
+        &self,
+        pair: Type,
+        class: mir::ClassId,
+        key: &Concrete,
+        descending: bool,
+    ) -> Option<mir::FunctionId> {
+        let Concrete::Tuple(elements) = key else {
+            return None;
+        };
+        let kinds: Vec<Type> = elements.iter().map(Concrete::kind).collect();
+        let plain = |kind: &Concrete| matches!(kind, Concrete::Value(Type::Int | Type::Float | Type::Text));
+        if !elements.iter().all(plain) {
+            return None;
+        }
+        let tuple = self.add_class(b"tuple", kinds.clone(), None);
+        let (pairs, index) = (mir::Local(0), mir::Local(2));
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let whole = Type::List(pair.element());
+        let mut locals = vec![whole, Type::Int, Type::Int];
+        let mut body = Vec::new();
+        for (part, kind) in kinds.iter().enumerate().rev() {
+            let keys = mir::Local(locals.len());
+            locals.push(Type::List(kind.element()));
+            let held =
+                mir::Expression::Field(Box::new(mir::Expression::Index(read(pairs), read(index), pair)), class, 0);
+            let held = mir::Expression::Field(Box::new(held), tuple, part);
+            let next =
+                mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), Box::new(mir::Expression::Int(1)));
+            let count = Box::new(mir::Expression::Count(read(pairs)));
+            let symbol = sorting(pair, *kind)?;
+            let sorted = mir::Expression::Runtime(
+                symbol,
+                whole,
+                vec![*read(pairs), *read(keys), mir::Expression::Bool(descending)],
+            );
+            body.extend([
+                mir::Statement::Set(keys, mir::Expression::List(kind.element(), Vec::new())),
+                mir::Statement::Set(index, mir::Expression::Int(0)),
+                mir::Statement::Loop {
+                    condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
+                    body: vec![mir::Statement::Append(mir::Place::Local(keys), held)],
+                    step: vec![mir::Statement::Set(index, next)],
+                    test_first: true,
+                },
+                mir::Statement::Set(pairs, sorted),
+            ]);
+        }
+        body.push(mir::Statement::Return(Some(*read(pairs))));
+
+        Some(self.written("sortedBy", 2, locals, whole, body))
+    }
+
     /// The function of a `sortedBy` whose keys `order` orders: it takes the list and the function, pairs each value with
     /// its key, sorts the pairs by their keys and gives the values.
     fn sort_by_order(
         &self,
         element: Type,
         kind: Type,
-        held: Type,
+        key: &Concrete,
         order: mir::FunctionId,
         descending: bool,
     ) -> mir::FunctionId {
+        let held = key.kind();
         let pair = tuple_type(vec![held, element]);
         let class = self.add_class(b"tuple", vec![held, element], None);
         let part = |tuple: mir::Expression, index| mir::Expression::Field(Box::new(tuple), class, index);
-        let sort = self.merged(pair, Type::Int, |left, right| {
-            let (left, right) = if descending { (right, left) } else { (left, right) };
+        let sort = self.sort_by_parts(pair, class, key, descending).unwrap_or_else(|| {
+            self.merged(pair, Type::Int, |left, right| {
+                let (left, right) = if descending { (right, left) } else { (left, right) };
 
-            mir::Expression::Call(order, vec![part(left, 0), part(right, 0)])
+                mir::Expression::Call(order, vec![part(left, 0), part(right, 0)])
+            })
         });
         let [list, function, pairs, result, index, value] = [0, 1, 2, 3, 4, 5].map(mir::Local);
         let read = |local| Box::new(mir::Expression::Local(local));
@@ -4142,15 +4223,16 @@ impl Tables {
     }
 
     /// The function that gives what `operation` makes of the value so far and each element in turn, from the first
-    /// value. It takes the list, the function, then the first value.
-    fn fold(&self, element: Type, kind: Type, result: Type) -> mir::FunctionId {
-        let [list, operation, held, count, index] = [0, 1, 2, 3, 4].map(mir::Local);
+    /// value. It takes the list, then the function and the first value, the function at the place `function`, 1 or 2.
+    fn fold(&self, element: Type, kind: Type, result: Type, function: usize) -> mir::FunctionId {
+        let [list, operation, held, count, index] = [0, function, 3 - function, 3, 4].map(mir::Local);
         let read = |local| Box::new(mir::Expression::Local(local));
         let int = |value| Box::new(mir::Expression::Int(value));
         let each = mir::Expression::Index(read(list), read(index), element);
         let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
         let made = mir::Expression::Invoke(0, Some(result), vec![*read(operation), *read(held), each]);
-        let locals = vec![Type::List(element.element()), kind, result, Type::Int, Type::Int];
+        let (second, third) = if function == 1 { (kind, result) } else { (result, kind) };
+        let locals = vec![Type::List(element.element()), second, third, Type::Int, Type::Int];
         let body = vec![
             mir::Statement::Set(count, mir::Expression::Count(read(list))),
             mir::Statement::Set(index, *int(0)),
@@ -10102,12 +10184,24 @@ impl<'program, 'check> Front<'program, 'check> {
     /// The function that gives the `List` of the tuple of each key of a `Map` and its value. It takes the keys, then the
     /// `Map`.
     fn pairs(&self, body: &Body<'_>, key: Type, value: Type) -> mir::FunctionId {
-        let [keys, map, result, index, held] = [0, 1, 2, 3, 4].map(mir::Local);
+        let [keys, map, result, index, held, values] = [0, 1, 2, 3, 4, 5].map(mir::Local);
         let read = |local| Box::new(mir::Expression::Local(local));
         let int = |value| Box::new(mir::Expression::Int(value));
         let kind = tuple_type(vec![key, value]);
         let list = Type::List(kind.element());
-        let found = stored(*read(map), *read(held), key, value);
+        let looked_up = stored(*read(map), *read(held), key, value);
+        // The values lie in the order of the keys, so none is looked up. A `List` leaves out a null, and then it is
+        // shorter than the keys.
+        let listed = !value.is_maybe();
+        let size = |list| Box::new(mir::Expression::Count(read(list)));
+        let found = if listed {
+            let whole = mir::Expression::Binary(mir::Binary::Equal, Type::Int, size(values), size(keys));
+            let held = mir::Expression::Index(read(values), read(index), value);
+
+            mir::Expression::Conditional(Box::new(whole), Box::new(held), Box::new(looked_up))
+        } else {
+            looked_up
+        };
         let pair = self.tuple(body, &[key, value], vec![*read(held), found]);
         let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
         let count = Box::new(mir::Expression::Count(read(keys)));
@@ -10121,13 +10215,17 @@ impl<'program, 'check> Front<'program, 'check> {
             test_first: true,
         };
         let table = Type::Table { text: key == Type::Text, values: value.element() };
-        let locals = vec![Type::List(key.element()), table, list, Type::Int, key];
-        let written = vec![
+        let mut locals = vec![Type::List(key.element()), table, list, Type::Int, key];
+        let mut written = vec![
             mir::Statement::Set(result, mir::Expression::List(kind.element(), Vec::new())),
             mir::Statement::Set(index, *int(0)),
             each,
             mir::Statement::Return(Some(*read(result))),
         ];
+        if listed {
+            locals.push(Type::List(value.element()));
+            written.insert(0, mir::Statement::Set(values, mir::Expression::Values(read(map), value)));
+        }
 
         body.tables.written("toList", 2, locals, list, written)
     }
@@ -13511,7 +13609,7 @@ impl<'program, 'check> Front<'program, 'check> {
 
                     mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(found))), Box::new(kept))
                 }
-                None => mir::Expression::Runtime(builtin.symbol, builtin.returns, values),
+                None => fused(builtin.symbol, builtin.returns, values),
             };
 
             match builtin.symbol {
@@ -13812,7 +13910,8 @@ impl<'program, 'check> Front<'program, 'check> {
         }
         if let Some(object) = object
             && self.is_list(body, object)
-            && !self.runs_library(expression, name.value)
+            && (!self.runs_library(expression, name.value)
+                || self.asks_each(body, expression, name.value, object, arguments))
         {
             let element = self.element_of(body, object)?;
             // The runtime has no other function over values of any type.
@@ -13826,6 +13925,8 @@ impl<'program, 'check> Front<'program, 'check> {
                     | b"map"
                     | b"filter"
                     | b"any"
+                    | b"all"
+                    | b"fold"
                     | b"first"
                     | b"firstOrNull"
                     | b"last"
@@ -14035,6 +14136,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     walked @ (b"map"
                     | b"filter"
                     | b"any"
+                    | b"all"
                     | b"sumOf"
                     | b"first"
                     | b"firstOrNull"
@@ -14057,6 +14159,15 @@ impl<'program, 'check> Front<'program, 'check> {
                     }
 
                     self.narrowed(body, expression, element, found)
+                }
+                (b"fold", Some(initial), Some(operation)) => {
+                    let result = self.type_of(body, expression)?;
+                    let kind = function_type((vec![result, element], Some(result)));
+                    let initial = self.expression_as(body, initial.value, Some(result))?;
+                    let operation = self.expression_as(body, operation.value, Some(kind))?;
+                    let fold = body.tables.fold(element, kind, result, 2);
+
+                    mir::Expression::Call(fold, vec![*list, initial, operation])
                 }
                 (b"reversed", None, _) => {
                     let symbol = match element {
@@ -14445,6 +14556,49 @@ impl<'program, 'check> Front<'program, 'check> {
         tables.written("ref", parameters, locals, returns, body)
     }
 
+    /// Whether the call is an `all` or a `fold` of the library whose function takes and gives the very types the member
+    /// names, so the loop over the values calls it with nothing between.
+    fn asks_each(
+        &self,
+        body: &Body<'_>,
+        expression: &Expression<'_>,
+        name: &[u8],
+        object: &Expression<'_>,
+        arguments: &ArgumentList<'_>,
+    ) -> bool {
+        let library = |target: &str| target.eq_ignore_ascii_case("Sharp\\ListMembers");
+        let written = self.checked.types().call_target(expression);
+        if !written.is_some_and(|target| std::str::from_utf8(target.class.as_bytes()).is_ok_and(library)) {
+            return false;
+        }
+        let kind_of = |value: &Expression<'_>| self.type_of(body, value).ok();
+        let Ok(element) = self.element_of(body, object) else {
+            return false;
+        };
+        let values: Vec<_> = arguments
+            .arguments
+            .iter()
+            .filter_map(|argument| match argument {
+                Argument::Positional(argument) if argument.ellipsis.is_none() => Some(argument.value),
+                _ => None,
+            })
+            .collect();
+
+        match (name, values.as_slice()) {
+            (b"all", [predicate]) if arguments.arguments.len() == 1 => {
+                kind_of(predicate).and_then(function_of) == Some((vec![element], Some(Type::Bool)))
+            }
+            (b"fold", [_, operation]) if arguments.arguments.len() == 2 => {
+                let Some(result) = kind_of(expression) else {
+                    return false;
+                };
+
+                kind_of(operation).and_then(function_of) == Some((vec![result, element], Some(result)))
+            }
+            _ => false,
+        }
+    }
+
     /// Whether the call of `name` on a `List` runs a method written in PHP#: an extension of the program's own, or one
     /// of the library's that no code here replaces.
     fn runs_library(&self, expression: &Expression<'_>, name: &[u8]) -> bool {
@@ -14547,7 +14701,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 };
                 let operation = self.expression_as(body, operation, Some(kind))?;
                 let initial = self.expression_as(body, initial, Some(result))?;
-                let fold = body.tables.fold(element, kind, result);
+                let fold = body.tables.fold(element, kind, result, 1);
 
                 mir::Expression::Call(fold, vec![list, operation, initial])
             }
@@ -14850,16 +15004,16 @@ impl<'program, 'check> Front<'program, 'check> {
                     let body_of_order = vec![mir::Statement::Return(Some(compared))];
                     let order = body.tables.written("order", 2, vec![held, held], Type::Int, body_of_order);
 
-                    Some((held, order))
+                    Some((key, held, order))
                 });
-                let Some((held, order)) = ordering else {
+                let Some((key, held, order)) = ordering else {
                     return self.refuse(expression, "A key of these values");
                 };
                 let kind = function_type((vec![element], Some(held)));
                 values.push(self.expression_as(body, argument, Some(kind))?);
                 let walk = match name {
                     b"minBy" | b"maxBy" => body.tables.walk(name, element, Some((kind, held)), Some(order)),
-                    _ => Some(body.tables.sort_by_order(element, kind, held, order, name == b"sortedByDescending")),
+                    _ => Some(body.tables.sort_by_order(element, kind, key, order, name == b"sortedByDescending")),
                 };
                 let Some(walk) = walk else {
                     return self.refuse(expression, "This method of a collection of these values");

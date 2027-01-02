@@ -27,6 +27,7 @@ use crate::value::Keyed;
 use crate::value::List;
 use crate::value::Reference;
 use crate::value::Text;
+use crate::value::alike;
 
 /// The functions of one float that give one.
 macro_rules! of_one_float {
@@ -743,6 +744,12 @@ pub(crate) mod text {
         text.part(string::substr(&text, from, Some(length)))
     }
 
+    /// PHP's `intval(substr($text, $from, $length))`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_intval_part(text: Taken, from: i64, length: i64) -> i64 {
+        number::intval(string::substr(&text, from, Some(length)), 10)
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_str_pad(text: Taken, length: i64, pad: Taken) -> Text {
         // `STR_PAD_RIGHT`.
@@ -1081,7 +1088,7 @@ pub(crate) mod text {
     /// Whether the text matches: 1 or 0, or -1 where PHP gives `false`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_preg_match(pattern: Taken, subject: Taken) -> i64 {
-        let found = quietly(|warn| pcre::preg_match(&pattern, &subject, warn).map(|found| found.is_some()));
+        let found = quietly(|warn| pcre::preg_test(&pattern, &*subject, warn));
 
         found.map_or(-1, i64::from)
     }
@@ -1092,22 +1099,35 @@ pub(crate) mod text {
         static SETS: Cell<Option<List<Keyed>>> = const { Cell::new(None) };
     }
 
-    /// A match as PHP's `$matches` holds it: each group under its name and its number, then the last `(*MARK)` passed.
-    fn matched(found: &pcre::Matches<'_>) -> Keyed {
-        let text = |bytes: &[u8]| Mixed::String(Text::new(bytes.to_vec())).into_slot();
+    /// A match in `subject` as PHP's `$matches` holds it: each group under its name and its number, then the last
+    /// `(*MARK)` passed.
+    fn matched<'found>(
+        subject: &Text,
+        found: impl ExactSizeIterator<Item = (Option<&'found [u8]>, Option<&'found [u8]>)>,
+        named: bool,
+        mark: Option<&[u8]>,
+    ) -> Keyed {
+        let text = |bytes: &[u8]| Mixed::String(subject.part(bytes)).into_slot();
         let mut groups = Keyed::new(true);
-        for (number, group) in (0..).zip(&found.groups) {
-            let value = group.value.unwrap_or_default();
-            if let Some(name) = &group.name {
+        if !named && mark.is_none() {
+            let entry = |(number, (_, value)): (usize, (_, Option<&[u8]>))| {
+                (Key::Word(number as i64), text(value.unwrap_or_default()))
+            };
+            groups.fill(found.enumerate().map(entry));
+
+            return groups;
+        }
+        for (number, (name, value)) in (0..).zip(found) {
+            if let Some(name) = name {
                 let name = Key::Text(Text::new(name.to_vec()));
                 // Where two groups share a name, an unmatched one leaves the name's earlier value.
-                if group.value.is_some() || groups.find(&name).is_none() {
-                    groups.put(name, text(value));
+                if value.is_some() || groups.find(&name).is_none() {
+                    groups.put(name, text(value.unwrap_or_default()));
                 }
             }
-            groups.put(Key::Word(number), text(value));
+            groups.put(Key::Word(number), text(value.unwrap_or_default()));
         }
-        if let Some(mark) = &found.mark {
+        if let Some(mark) = mark {
             groups.put(Key::Text(Text::new(b"MARK".to_vec())), text(mark));
         }
 
@@ -1117,9 +1137,14 @@ pub(crate) mod text {
     /// `preg_match` with its `$matches`, which `sharp_preg_matched` gives: 1 or 0, or -1 where PHP gives `false`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_preg_match_groups(pattern: Taken, subject: Taken) -> i64 {
-        let found = quietly(|warn| pcre::preg_match(&pattern, &subject, warn));
-        let groups = found.as_ref().ok().and_then(Option::as_ref);
-        GROUPS.set(Some(groups.map_or_else(|| Keyed::new(true), matched)));
+        let found = quietly(|warn| pcre::preg_match_from(&pattern, &*subject, 0, warn));
+        let groups = found.as_ref().ok().and_then(Option::as_ref).map(|found| {
+            let named = found.groups.iter().any(|group| group.name.is_some());
+            let groups = found.groups.iter().map(|group| (group.name.as_deref(), group.value));
+
+            matched(&subject, groups, named, found.mark.as_deref())
+        });
+        GROUPS.set(Some(groups.unwrap_or_else(|| Keyed::new(true))));
 
         found.map_or(-1, |found| i64::from(found.is_some()))
     }
@@ -1133,11 +1158,19 @@ pub(crate) mod text {
     /// gives `false`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_preg_match_sets(pattern: Taken, subject: Taken) -> i64 {
-        let found = quietly(|warn| pcre::preg_match_all(&pattern, &subject, warn));
-        let sets = found.as_ref().map(|found| found.iter().map(matched).collect::<Vec<_>>()).unwrap_or_default();
+        let mut sets = Vec::new();
+        let found = quietly(|warn| {
+            pcre::preg_each_match(&pattern, &*subject, warn, |found| {
+                sets.push(matched(&subject, found.groups(), found.is_named(), found.mark.as_deref()));
+            })
+        });
+        if found.is_err() {
+            sets.clear();
+        }
+        let count = found.map_or(-1, |()| i64::try_from(sets.len()).unwrap_or(i64::MAX));
         SETS.set(Some(List::new(sets)));
 
-        found.map_or(-1, |found| i64::try_from(found.len()).unwrap_or(i64::MAX))
+        count
     }
 
     #[unsafe(no_mangle)]
@@ -1150,7 +1183,7 @@ pub(crate) mod text {
     pub extern "C" fn sharp_preg_split(pattern: Taken, subject: Taken) -> Option<List<Text>> {
         let parts = quietly(|warn| pcre::preg_split(&pattern, &subject, warn));
 
-        parts.ok().map(texts)
+        parts.ok().map(|parts| List::new(parts.into_iter().map(|part| subject.part(part)).collect()))
     }
 
     thread_local! {
@@ -1480,7 +1513,7 @@ list_has! {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_has_text(values: ManuallyDrop<List<Text>>, value: ManuallyDrop<Text>) -> bool {
-    values.iter().any(|held| **held == **value)
+    values.iter().any(|held| alike(held, &value))
 }
 
 /// The functions that give a `List`'s values in a new `List`, last first.
@@ -1515,7 +1548,15 @@ fn sorted_by_rank<T>(values: &[T], ranks: impl ExactSizeIterator<Item = u64>, de
 where
     T: Clone,
 {
-    match list::order_of(ranks, descending) {
+    placed(values, list::order_of(ranks, descending))
+}
+
+/// The values at the `places`, or as they are where there are none.
+fn placed<T>(values: &[T], places: Option<Vec<usize>>) -> Vec<T>
+where
+    T: Clone,
+{
+    match places {
         Some(places) => places.into_iter().map(|place| values[place].clone()).collect(),
         None => values.to_vec(),
     }
@@ -1598,10 +1639,27 @@ list_sorted! {
     sharp_list_sorted_bytes_by_nullables bool, Held, nullable;
     sharp_list_sorted_references_by_nullables Reference, Held, nullable;
     sharp_list_sorted_mixed_by_nullables Held, Held, nullable;
-    sharp_list_sorted_mixed_by_texts Held, Text, texts;
-    sharp_list_sorted_words_by_texts i64, Text, texts;
-    sharp_list_sorted_bytes_by_texts bool, Text, texts;
-    sharp_list_sorted_references_by_texts Reference, Text, texts;
+}
+
+/// The functions that give a `List`'s values in the order of the `string`s beside them.
+macro_rules! list_sorted_by_texts {
+    ($($symbol:ident $element:ty,)*) => { $(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $symbol(
+            values: ManuallyDrop<List<$element>>,
+            keys: ManuallyDrop<List<Text>>,
+            descending: bool,
+        ) -> List<$element> {
+            List::new(placed(&values, list::order_of_texts(&keys, descending)))
+        }
+    )* };
+}
+
+list_sorted_by_texts! {
+    sharp_list_sorted_mixed_by_texts Held,
+    sharp_list_sorted_words_by_texts i64,
+    sharp_list_sorted_bytes_by_texts bool,
+    sharp_list_sorted_references_by_texts Reference,
 }
 
 /// The functions that change a `List`. Compiled code asks each only for an index the list has.

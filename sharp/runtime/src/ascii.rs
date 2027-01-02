@@ -5,7 +5,7 @@ use crate::value::Chars;
 use crate::value::Text;
 
 /// What PHP's `mb_trim` takes off an ASCII text by default.
-const BLANK: u128 = 1 | 1 << 0x20 | 0b11111 << 9;
+const BLANK: u128 = 1 | (1 << 0x20) | (0b11111 << 9);
 
 /// The text in upper case or in lower case. Each byte of it is ASCII.
 #[must_use]
@@ -17,8 +17,8 @@ pub fn cased(text: &Text, upper: bool) -> Text {
     }
 
     Text::written(text.len(), |place| {
-        let changed = |&byte: &u8| byte ^ (u8::from(changes(&byte)) << 5);
-        place.iter_mut().zip(text.iter()).for_each(|(place, byte)| *place = changed(byte));
+        let other = |&byte: &u8| byte ^ (u8::from(changes(&byte)) << 5);
+        place.iter_mut().zip(text.iter()).for_each(|(place, byte)| *place = other(byte));
     })
     .known_ascii()
 }
@@ -68,11 +68,11 @@ pub fn trimmed(text: &Text, characters: Option<&[u8]>, start: bool, end: bool) -
         // No byte of a longer character is one of these.
         Some(characters) if characters.is_ascii() => {
             text.utf8()?;
-            characters.iter().fold(0, |taken, &character| taken | 1 << character)
+            characters.iter().fold(0, |taken, &character| taken | (1 << character))
         }
         Some(_) => return None,
     };
-    let goes = |byte: u8| byte < 0x80 && taken >> byte & 1 != 0;
+    let goes = |byte: u8| byte < 0x80 && (taken >> byte) & 1 != 0;
     let from = if start { text.iter().position(|&byte| !goes(byte)).unwrap_or(text.len()) } else { 0 };
     let to = if end {
         text[from..].iter().rposition(|&byte| !goes(byte)).map_or(from, |last| from + last + 1)

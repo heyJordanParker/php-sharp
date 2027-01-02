@@ -44,18 +44,21 @@ public struct TimeZone : string
     public Duration offsetAt(Instant instant) =>
         Duration.ofSeconds(TimeZone.offsetSeconds(this.name, instant.epochSeconds));
 
+    /// The seconds the zone is ahead of UTC at a time.
+    internal int secondsAt(int epochSeconds) => TimeZone.offsetSeconds(this.name, epochSeconds);
+
     public string toString() => this.name;
 
     internal Instant instantAt(int localSeconds)
     {
-        const before = this.offsetAt(new Instant(localSeconds - 86400)).seconds;
-        const after = this.offsetAt(new Instant(localSeconds + 86400)).seconds;
+        const before = this.secondsAt(localSeconds - 86400);
+        const after = this.secondsAt(localSeconds + 86400);
         const early = Math.max(before, after);
         const late = Math.min(before, after);
-        if (this.offsetAt(new Instant(localSeconds - early)).seconds == early) {
+        if (this.secondsAt(localSeconds - early) == early) {
             return new Instant(localSeconds - early);
         }
-        if (this.offsetAt(new Instant(localSeconds - late)).seconds == late) {
+        if (this.secondsAt(localSeconds - late) == late) {
             return new Instant(localSeconds - late);
         }
 

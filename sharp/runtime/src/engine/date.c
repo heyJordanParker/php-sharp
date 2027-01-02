@@ -321,14 +321,16 @@ int sharp_date_zone_read(const char *name, timelib_tzinfo **rules, long long *of
 	return found;
 }
 
-/* The offset from UTC a zone of the database has at a time. */
-long long sharp_date_zone_offset(timelib_tzinfo *rules, long long timestamp)
+/* The offset from UTC a zone of the database has at a time, and since when it has it. A zone with no transition of its
+ * own does not say when, so that is the time itself then. */
+long long sharp_date_zone_offset(timelib_tzinfo *rules, long long timestamp, long long *from)
 {
-	timelib_sll since;
+	timelib_sll since = timestamp;
 	unsigned int dst;
 	int32_t offset = 0;
+	int found = timelib_get_time_zone_offset_info(timestamp, rules, &offset, &since, &dst);
 
-	timelib_get_time_zone_offset_info(timestamp, rules, &offset, &since, &dst);
+	*from = found && rules->bit64.timecnt > 0 ? since : timestamp;
 
 	return offset;
 }

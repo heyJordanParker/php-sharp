@@ -5,6 +5,7 @@ use sharp_runtime::list::distinct_texts;
 use sharp_runtime::list::float_rank;
 use sharp_runtime::list::int_rank;
 use sharp_runtime::list::order_of;
+use sharp_runtime::list::order_of_texts;
 use sharp_runtime::value::Text;
 
 /// Numbers that look random and are the same in each run.
@@ -90,4 +91,39 @@ fn keys_are_ordered_as_a_stable_sort_orders_them() {
 fn a_key_that_is_no_number_is_after_each_that_is_one() {
     let keys = [f64::NAN, 1.0, f64::INFINITY, -f64::NAN, f64::NEG_INFINITY];
     assert_eq!(order_of(keys.iter().map(|&key| float_rank(key)), false), Some(vec![4, 1, 2, 0, 3]));
+}
+
+#[test]
+fn texts_are_ordered_by_their_bytes_and_equal_ones_by_their_places() {
+    let mut seed = 11usize;
+    let mut next = |below: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+
+        (seed >> 33) % below
+    };
+    let parts = ["", "a", "b", "\0", "\u{ff}", "abcdefgh", "customer ", "é"];
+    for round in 0..400 {
+        let start = parts[next(parts.len())].repeat(next(3));
+        let mut key = || {
+            let mut text = start.clone();
+            for _ in 0..next(4) {
+                text.push_str(parts[next(parts.len())]);
+            }
+
+            Text::new(text.into_bytes())
+        };
+        let keys: Vec<Text> = std::iter::repeat_with(&mut key).take([0, 1, 2, 9, 40, 700][round % 6]).collect();
+        for descending in [false, true] {
+            let mut expected: Vec<usize> = (0..keys.len()).collect();
+            expected.sort_by(
+                |&left, &right| {
+                    if descending { keys[right].cmp(&keys[left]) } else { keys[left].cmp(&keys[right]) }
+                },
+            );
+            let places = order_of_texts(&keys, descending);
+
+            assert_eq!(places.is_none(), expected.is_sorted(), "it says whether a key moves");
+            assert_eq!(places.unwrap_or_else(|| (0..keys.len()).collect()), expected);
+        }
+    }
 }

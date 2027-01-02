@@ -18,6 +18,11 @@ public final class DurationTextTests
         for (const text of ["P", "PT", "1H", "PT1.5H"]) {
             Expect.that(Duration.parse(text).ok() == null);
         }
+        const longest = "PT2562047H47M16.854775807S";
+        Expect.that(DurationTextTests.written(longest) == longest);
+        for (const text of ["PT2562047H47M16.854775808S", "P106752D", "PT99999999999999999999S", "-P99999999999D"]) {
+            Expect.that(Duration.parse(text).ok() == null);
+        }
         const refused =
             Expect.throws<InvalidOperationException>(() => {
                 DurationTextTests.written("one hour");

@@ -9,7 +9,7 @@ use sharp_runtime::value::whole;
 
 /// Numbers that come back, in an order no rule of a table gives.
 fn numbers(count: i64, within: i64) -> Vec<i64> {
-    (0..count).map(|turn| (turn * turn * 31 + turn * 17) % within - within / 3).collect()
+    (0..count).map(|turn| (turn * turn * 31 + turn * 17).rem_euclid(within) - within / 3).collect()
 }
 
 fn texts(numbers: &[i64]) -> Vec<Text> {
@@ -34,7 +34,7 @@ fn listed(table: &Keyed) -> Vec<(String, u64)> {
         Key::Object(_) => ("object".to_owned(), 0),
     });
     let listed: Vec<_> = listed.collect();
-    assert_eq!(listed.len(), table.len());
+    assert_eq!(listed.len(), table.len(), "each entry is listed once");
     for (key, value) in table.iter() {
         assert_eq!(table.find(&key), Some(value), "a key that is listed is found");
     }

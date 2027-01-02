@@ -69,22 +69,30 @@ public struct Duration : string
 
     private static Duration? read(string text)
     {
-        Map<int|string, string> found = [:];
-        const pattern = "/\\A(-?)P(?:([0-9]+)D)?(?:T(?:([0-9]+)H)?(?:([0-9]+)M)?(?:([0-9]+)(?:\\.[0-9]{1,9})?S)?)?\\z/";
+        const pattern = "/\\A-?P(?:[0-9]+D)?(?:T(?:[0-9]+H)?(?:[0-9]+M)?(?:[0-9]+(?:\\.[0-9]{1,9})?S)?)?\\z/";
         if (
-            global.preg_match(pattern, text, found) != 1
+            global.preg_match(pattern, text) != 1
             || global.str_ends_with(text, "P")
             || global.str_ends_with(text, "T")
         ) {
             return null;
         }
-        const length =
-            Duration
-                .ofDays(Duration.number(found, 2))
-                .plus(Duration.ofHours(Duration.number(found, 3)))
-                .plus(Duration.ofMinutes(Duration.number(found, 4)))
-                .plus(Duration.ofSeconds(Duration.number(found, 5)))
-                .plus(new Duration(global.strpos(text, ".") is int point ? Duration.fractionAt(text, point) : 0));
+        const days = Duration.numberBefore(text, "D");
+        const hours = Duration.numberBefore(text, "H");
+        const minutes = Duration.numberBefore(text, "M");
+        const whole = Duration.numberBefore(text, global.str_contains(text, ".") ? "." : "S");
+        // The longest duration, of 2^63 - 1 nanoseconds.
+        const most = 9_223_372_036;
+        const mostAfter = 854_775_807;
+        if (days > most || hours > most || minutes > most || whole > most) {
+            return null;
+        }
+        const seconds = ((days * 24 + hours) * 60 + minutes) * 60 + whole;
+        const after = global.strpos(text, ".") is int point ? Duration.fractionAt(text, point) : 0;
+        if (seconds > most || seconds == most && after > mostAfter) {
+            return null;
+        }
+        const length = new Duration(seconds * 1_000_000_000 + after);
 
         return global.str_starts_with(text, "-") ? length.negated() : length;
     }
@@ -112,5 +120,16 @@ public struct Duration : string
         return global.intval(global.str_pad(global.substr(text, at + 1, end - at - 1), 9, "0"));
     }
 
-    private static int number(Map<int|string, string> found, int group) => Int.parse(found[group] ?? "").ok() ?? 0;
+    /// The number that ends at the `unit`, which a pattern has checked, or 0 where the text has none. One of more than
+    /// 18 digits is the largest `int`.
+    private static int numberBefore(string text, string unit)
+    {
+        if (global.strpos(text, unit) is not int end) {
+            return 0;
+        }
+        const before = global.substr(text, 0, end);
+        const digits = global.substr(before, global.strlen(global.rtrim(before, "0123456789")));
+
+        return global.intval(digits);
+    }
 }

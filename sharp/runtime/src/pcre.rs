@@ -186,13 +186,13 @@ pub fn preg_groups(pattern: &[u8]) -> Vec<Option<Rc<[u8]>>> {
 /// # Errors
 ///
 /// Returns the error where PHP returns false, as [`preg_match`] does.
-pub fn preg_test(pattern: &[u8], subject: &[u8], warn: &mut Warn<'_>) -> Result<bool, PregError> {
+pub fn preg_test(pattern: &[u8], subject: &(impl Chars + ?Sized), warn: &mut Warn<'_>) -> Result<bool, PregError> {
     let regex = noted(cached("preg_match", pattern, warn))?;
 
     noted(MATCHER.with(|matcher| {
-        let search = regex.search(matcher, subject);
+        let search = regex.search_from(matcher, subject, 0);
         // SAFETY: `search` holds this pattern's data, and runs its match against `subject`.
-        match unsafe { search.run(0, regex.options()) } {
+        match unsafe { search.run(0, search.first) } {
             ffi::ERROR_NOMATCH => Ok(false),
             count if count < 0 => Err(match_error(count)),
             _ => Ok(true),
@@ -213,6 +213,60 @@ pub fn preg_match_all<'subject>(
     let regex = noted(cached("preg_match_all", pattern, warn))?;
 
     noted(MATCHER.with(|matcher| regex.all(regex.search(matcher, subject), subject, 0)))
+}
+
+/// One match of [`preg_each_match`], which stands in the thread's match data.
+pub struct Found<'found> {
+    subject: &'found [u8],
+    offsets: &'found [usize],
+    names: &'found [Option<Rc<[u8]>>],
+    /// As [`Matches::mark`].
+    pub mark: Option<Vec<u8>>,
+}
+
+impl<'found> Found<'found> {
+    /// As [`Matches::groups`]: each one's name and what it matched.
+    #[must_use]
+    pub fn groups(&self) -> impl ExactSizeIterator<Item = (Option<&'found [u8]>, Option<&'found [u8]>)> {
+        let (subject, names) = (self.subject, self.names);
+
+        self.offsets.chunks_exact(2).enumerate().map(move |(number, pair)| {
+            let name = names.get(number).and_then(Option::as_deref);
+
+            (name, pair.first().zip(pair.last()).and_then(|(&start, &end)| subject.get(start..end)))
+        })
+    }
+
+    /// Whether the pattern names a group.
+    #[must_use]
+    pub fn is_named(&self) -> bool {
+        !self.names.is_empty()
+    }
+}
+
+/// [`preg_match_all`], which gives `each` every match in turn and keeps none.
+///
+/// # Errors
+///
+/// Returns the error where PHP returns false, as [`preg_match`] does. What `each` was given before it is no answer.
+pub fn preg_each_match(
+    pattern: &[u8],
+    subject: &(impl Chars + ?Sized),
+    warn: &mut Warn<'_>,
+    mut each: impl FnMut(Found<'_>),
+) -> Result<(), PregError> {
+    let regex = noted(cached("preg_match_all", pattern, warn))?;
+    let bytes = subject.chars_bytes();
+
+    noted(MATCHER.with(|matcher| {
+        regex.each_match(regex.search_from(matcher, subject, 0), (0, -1), |offsets, data| {
+            // SAFETY: the data holds the match `offsets` came from.
+            let mark = unsafe { mark_of(data) };
+            each(Found { subject: bytes, offsets, names: &regex.names, mark });
+
+            true
+        })
+    }))
 }
 
 /// What [`preg_grep`] answers: the subjects that matched, and the error that stopped it early.

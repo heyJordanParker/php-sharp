@@ -2272,14 +2272,13 @@ fn parse_url(arguments: &[Mixed]) -> Given {
     if let Some(wanted) = wanted {
         return Ok(parts.into_iter().nth(wanted).flatten().unwrap_or(Mixed::Null));
     }
-    let mut held = Array::default();
-    for (name, part) in PARTS.iter().zip(parts) {
-        if let Some(part) = part {
-            held.insert(key(&written(name.to_vec())), part);
-        }
+    thread_local! {
+        /// The keys, which know their hashes once they are in one array.
+        static KEYS: [Key; PARTS.len()] = PARTS.map(|name| Key::Text(Text::new(name.to_vec())));
     }
+    let held = KEYS.with(|keys| keys.iter().zip(parts).filter_map(|(key, part)| Some((key.clone(), part?))).collect());
 
-    Ok(Mixed::Array(held))
+    Ok(Mixed::Array(Array::distinct(held)))
 }
 
 fn version_compare(arguments: &[Mixed]) -> Given {

@@ -1,5 +1,6 @@
-//! A `Map` or a `Set` built whole from a `List` or another table. Its room is known before its first entry, and a key
-//! another table holds brings the hash it was kept with.
+//! A `Map` or a `Set` built whole from a `List` or another table.
+//!
+//! Its room is known before its first entry, and a key another table holds brings the hash it was kept with.
 
 use std::mem::ManuallyDrop;
 

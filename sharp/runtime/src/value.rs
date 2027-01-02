@@ -37,6 +37,7 @@ use crate::layout::Layout;
 use crate::mixed::ARRAYS;
 use crate::mixed::Mixed;
 use crate::mixed::counted_slot;
+use crate::mixed::slot_can_cycle;
 use crate::parallel;
 use crate::shared::SHARED;
 
@@ -562,6 +563,16 @@ impl Reference {
         unsafe { &mut self.0.cast::<Object<T>>().as_mut().body }
     }
 
+    /// Another holder of the object, until it is written or read.
+    pub(crate) fn hold_for_now(&self) -> HeldForNow {
+        HeldForNow(ManuallyDrop::new(self.clone()))
+    }
+
+    /// Whether the object never held one that can be in a cycle.
+    pub(crate) fn is_green(&self, tables: &'static Tables) -> bool {
+        std::ptr::eq(self.header().table.get(), &raw const tables.green)
+    }
+
     /// Says that the object holds an array or an object from now on.
     pub(crate) fn colour_as(&self, tables: &'static Tables) {
         if std::ptr::eq(self.header().table.get(), &raw const tables.green) {
@@ -580,6 +591,29 @@ impl Reference {
     /// Whether both are holders of one object.
     pub(crate) fn same(&self, other: &Self) -> bool {
         self.0 == other.0
+    }
+}
+
+/// A second holder of an object for a while. Who else lets go of the object meanwhile tells the collector of it, so
+/// this one goes without a word to it.
+pub(crate) struct HeldForNow(ManuallyDrop<Reference>);
+
+impl Deref for HeldForNow {
+    type Target = Reference;
+
+    fn deref(&self) -> &Reference {
+        &self.0
+    }
+}
+
+impl Drop for HeldForNow {
+    fn drop(&mut self) {
+        let table = self.0.header().table.get();
+        if self.0.header().count(-1) == 0 {
+            let free = if parallel::running() { table.shared } else { table.free };
+            // SAFETY: the object's own table frees it, and no holder is left to read it.
+            unsafe { free(self.0.0) };
+        }
     }
 }
 
@@ -901,6 +935,14 @@ impl Text {
         self.known(KNOWN_ASCII)
     }
 
+    /// A string of a JSON document, which is UTF-8, and with `ascii` is ASCII.
+    pub(crate) fn of_json(bytes: &[u8], ascii: bool) -> Self {
+        match *bytes {
+            [byte] => Self::of_byte(byte),
+            _ => Self::copied(bytes).known(if ascii { KNOWN_ASCII } else { UTF8_VALID }),
+        }
+    }
+
     /// A text of its own of a part of this one, which is ASCII where this one is known to be.
     #[must_use]
     pub fn part(&self, part: &[u8]) -> Self {
@@ -1042,13 +1084,49 @@ pub extern "C" fn sharp_text_int(value: i64) -> Text {
 /// Whether two `string?`s are both null or hold the same bytes. The caller stays the holder of each.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_equals(left: ManuallyDrop<Option<Text>>, right: ManuallyDrop<Option<Text>>) -> bool {
-    left.as_deref() == right.as_deref()
+    match (left.as_deref(), right.as_deref()) {
+        (Some(left), Some(right)) => alike(left, right),
+        (left, right) => left.is_none() && right.is_none(),
+    }
+}
+
+/// Whether both are the same bytes. Most texts a program compares are short, and two reads of each tell those apart.
+#[inline]
+pub(crate) fn alike(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    if let (Some(first), Some(last), Some(other), Some(other_last)) =
+        (left.first_chunk::<8>(), left.last_chunk::<8>(), right.first_chunk::<8>(), right.last_chunk::<8>())
+    {
+        return first == other && last == other_last && (left.len() <= 16 || left == right);
+    }
+    if let (Some(first), Some(last), Some(other), Some(other_last)) =
+        (left.first_chunk::<4>(), left.last_chunk::<4>(), right.first_chunk::<4>(), right.last_chunk::<4>())
+    {
+        return first == other && last == other_last;
+    }
+
+    left.iter().zip(right).all(|(byte, other)| byte == other)
+}
+
+/// The number whose order is the order of the bytes.
+#[allow(clippy::big_endian_bytes, reason = "the first byte weighs the most")]
+pub(crate) fn bytes_rank(bytes: [u8; 8]) -> u64 {
+    u64::from_be_bytes(bytes)
 }
 
 /// The order of two `string`s by their bytes: -1, 0 or 1. The caller stays the holder of each.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_compare(left: ManuallyDrop<Text>, right: ManuallyDrop<Text>) -> i64 {
     let (left, right): (&[u8], &[u8]) = (&left, &right);
+    // Most texts differ in the first bytes, which one number holds of each.
+    if let (Some(first), Some(other)) = (left.first_chunk(), right.first_chunk()) {
+        let order = bytes_rank(*first).cmp(&bytes_rank(*other));
+        if order.is_ne() {
+            return order as i64;
+        }
+    }
 
     left.cmp(right) as i64
 }
@@ -1515,7 +1593,7 @@ impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Key::Word(left), Key::Word(right)) => left == right,
-            (Key::Text(left), Key::Text(right)) => left.0.0 == right.0.0 || **left == **right,
+            (Key::Text(left), Key::Text(right)) => left.0.0 == right.0.0 || alike(left, right),
             (Key::Object(left), Key::Object(right)) => left.same_key(right),
             _ => false,
         }
@@ -1661,15 +1739,19 @@ impl Entry {
         if self.mark == 0 { self.word } else { u64::from(self.mark) }
     }
 
+    /// Whether the entry's key, a text, has the bytes of `text`. Out of line, so a table of `int`s has small loops.
+    #[inline(never)]
+    fn is_text(&self, text: &Text) -> bool {
+        matches!(&*self.key(), Key::Text(held) if alike(held, text))
+    }
+
     /// Whether the entry's key is `key`, whose hash is `hash`.
     #[inline]
     fn is(&self, hash: u64, key: &Key) -> bool {
         match key {
             Key::Word(word) => self.mark == 0 && self.word == word.cast_unsigned(),
             Key::Text(text) => {
-                self.mark == ((hash as u32) | TEXT_KEY)
-                    && (self.word == text.0.0.as_ptr() as u64
-                        || matches!(&*self.key(), Key::Text(held) if **held == **text))
+                self.mark == ((hash as u32) | TEXT_KEY) && (self.word == text.0.0.as_ptr() as u64 || self.is_text(text))
             }
             Key::Object(object) => {
                 self.mark == hash as u32 && matches!(&*self.key(), Key::Object(held) if held.same_key(object))
@@ -2580,8 +2662,7 @@ impl Keyed {
         table.heads = vec![END; room];
         table.listed.change(|listed| listed.reserve_exact(room));
         for (key, value) in entries {
-            // Past the tag of a `string` come an array and an object.
-            cyclic |= value[1] > COUNTED_TAG;
+            cyclic |= slot_can_cycle(&value);
             if let Key::Word(word) = key {
                 table.next = table.next.max(word.saturating_add(1));
             }
@@ -2595,6 +2676,11 @@ impl Keyed {
         if table.mixed && cyclic {
             self.0.colour_as(&ENTRIES);
         }
+    }
+
+    /// Whether a cycle can run through the table.
+    pub(crate) fn can_cycle(&self) -> bool {
+        !self.0.is_green(&ENTRIES)
     }
 
     /// A table that holds an array, an object or a shared value can be in a cycle from then on.
@@ -2612,8 +2698,7 @@ impl Keyed {
     /// Adds or replaces the key's value, and gives whether the key is new.
     pub fn put(&mut self, key: Key, value: Slot) -> bool {
         let entries = self.own();
-        // Past the tag of a `string` come an array and an object.
-        let cyclic = entries.mixed && value[1] > COUNTED_TAG || matches!(key, Key::Object(_));
+        let cyclic = entries.mixed && slot_can_cycle(&value) || matches!(key, Key::Object(_));
         let new = entries.put(key, value);
         if cyclic {
             self.0.colour_as(&ENTRIES);
@@ -2828,7 +2913,13 @@ pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, kind: u8) -> Refe
 /// The values the walk gives, `count` of them at most.
 fn gathered<T>(values: impl Iterator<Item = T>, count: usize) -> Vec<T> {
     let mut held = Vec::with_capacity(count);
-    held.extend(values);
+    let mut given = 0;
+    for (room, value) in held.spare_capacity_mut().iter_mut().zip(values) {
+        room.write(value);
+        given += 1;
+    }
+    // SAFETY: the loop wrote this many places from the start.
+    unsafe { held.set_len(given) };
 
     held
 }

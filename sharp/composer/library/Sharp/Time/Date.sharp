@@ -70,7 +70,7 @@ public struct Date : string
                 ? "-" + Date.padded(-this.year, 4)
                 : this.year > 9999 ? "+" + (string) this.year : Date.padded(this.year, 4);
 
-        return year + "-" + Date.padded(this.month, 2) + "-" + Date.padded(this.day, 2);
+        return `${year}-${Date.pair(this.month)}-${Date.pair(this.day)}`;
     }
 
     /// The digits of `value`, which is 0 or more, after zeros that make them `width` digits, of 9 at most.
@@ -81,6 +81,14 @@ public struct Date : string
 
         return missing > 0 ? global.substr("00000000", 0, missing) + digits : digits;
     }
+
+    /// The two digits of `value`, which is from 0 to 99.
+    internal static string pair(int value) =>
+        global.substr(
+            "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899",
+            value * 2,
+            2,
+        );
 
     /// The two digits at `at`, which a pattern has checked.
     internal static int pairAt(string text, int at) => global.intval(global.substr(text, at, 2));
@@ -94,9 +102,12 @@ public struct Date : string
 
     internal static Date? read(string text)
     {
-        if (global.preg_match("/\\A[0-9]{4}-[0-9]{2}-[0-9]{2}\\z/", text) != 1) {
-            return null;
-        }
+        return global.preg_match("/\\A[0-9]{4}-[0-9]{2}-[0-9]{2}\\z/", text) == 1 ? Date.startOf(text) : null;
+    }
+
+    /// The day `text` starts with, whose digits a pattern has checked, or null where the calendar has no such day.
+    internal static Date? startOf(string text)
+    {
         const year = global.intval(global.substr(text, 0, 4));
         const month = Date.pairAt(text, 5);
         const day = Date.pairAt(text, 8);

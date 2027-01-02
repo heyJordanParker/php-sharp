@@ -1,11 +1,11 @@
 //! What a function only reads, and so counts nowhere, as Swift counts no argument.
 //!
 //! A caller holds what it passes until the call returns, so no function counts a parameter or `this` it assigns nothing
-//! to. In a copy that `parallel()` runs, whose counts are atomic, what is read from such a value stays held too while
-//! nothing changes it: a field that neither the function nor anything it calls writes, and an element of a `List` held
-//! that way. No other code can write one, since the build refuses a run's write to what was made before it. A local
-//! that only ever holds such values counts nothing either. Every other value is counted, as is a lent one once it
-//! is kept.
+//! to. A `List` held that way keeps its elements too: a write to a `List` with another holder writes a copy, and a local
+//! that something else can change is counted as it is passed. In a copy that `parallel()` runs, whose counts are atomic,
+//! so does an object each field that neither the function nor anything it calls writes. No other code can write one,
+//! since the build refuses a run's write to what was made before it. A local that only ever holds such values counts
+//! nothing either. Every other value is counted, as is a lent one once it is kept.
 //!
 //! A local that only whole statements change stays as it is while an expression reads it, so the expression counts
 //! nothing for it: the local is the holder of what the expression passes to a call, or reads an element of.
@@ -41,8 +41,7 @@ impl<'program> Lender<'program> {
     pub(super) fn new(function: &Function, constructs: bool, shared: bool, written: &'program Written) -> Self {
         // A paused body outlives the call that gave its values, so it holds each of them.
         let lends = !function.asynchronous && function.yields.is_none();
-        // Only a copy lends what a local took from elsewhere.
-        let locals = (0..function.locals.len()).map(|local| lends && (shared || local < function.parameters)).collect();
+        let locals = vec![lends; function.locals.len()];
         let mut steady = vec![lends; function.locals.len()];
         for local in changed_inside(&function.body) {
             steady[local.0] = false;
@@ -90,7 +89,7 @@ impl<'program> Lender<'program> {
             Expression::Field(object, class, index) => {
                 self.shared && !self.constructs && !self.written.contains(&(class.0, *index)) && self.keeps(object)
             }
-            Expression::Index(list, ..) => self.shared && self.keeps(list),
+            Expression::Index(list, ..) => self.keeps(list),
             Expression::At(_, value) | Expression::Then(_, value) => self.keeps(value),
             Expression::Conditional(_, then, otherwise) => self.keeps(then) && self.keeps(otherwise),
             _ => false,
@@ -337,6 +336,15 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Vec<
 enum Node<'body> {
     Statement(&'body Statement),
     Expression(&'body Expression),
+}
+
+/// Calls `found` on each expression of the statements, at any depth.
+pub(super) fn each_expression<'body>(statements: &'body [Statement], found: &mut dyn FnMut(&'body Expression)) {
+    each_in(statements, &mut |node| {
+        if let Node::Expression(expression) = node {
+            found(expression);
+        }
+    });
 }
 
 /// Calls `found` on each statement and each expression of the statements, at any depth.

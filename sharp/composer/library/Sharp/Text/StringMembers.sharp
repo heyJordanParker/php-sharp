@@ -199,20 +199,23 @@ public static class StringMembers
             global.ctype_digit(text) || StringMembers.isEach(global.preg_match("/\\A[\\p{Nd}]+\\z/u", text), "isDigit");
 
         public bool isLetterOrDigit() =>
-            global.ctype_alnum(text) || StringMembers.isEach(global.preg_match("/\\A[\\p{L}\\p{Nd}]+\\z/u", text), "isLetterOrDigit");
+            global.ctype_alnum(text)
+                || StringMembers.isEach(global.preg_match("/\\A[\\p{L}\\p{Nd}]+\\z/u", text), "isLetterOrDigit");
 
         public bool isWhitespace() =>
             global.ctype_space(text)
-            || StringMembers.isEach(
-                global.preg_match("/\\A[\\p{Z}\\t\\n\\x{0B}\\f\\r\\x{1C}-\\x{1F}]+\\z/u", text),
-                "isWhitespace",
-            );
+                || StringMembers.isEach(
+                    global.preg_match("/\\A[\\p{Z}\\t\\n\\x{0B}\\f\\r\\x{1C}-\\x{1F}]+\\z/u", text),
+                    "isWhitespace",
+                );
 
         public bool isUppercase() =>
-            global.ctype_upper(text) || StringMembers.isEach(global.preg_match("/\\A[\\p{Lu}]+\\z/u", text), "isUppercase");
+            global.ctype_upper(text)
+                || StringMembers.isEach(global.preg_match("/\\A[\\p{Lu}]+\\z/u", text), "isUppercase");
 
         public bool isLowercase() =>
-            global.ctype_lower(text) || StringMembers.isEach(global.preg_match("/\\A[\\p{Ll}]+\\z/u", text), "isLowercase");
+            global.ctype_lower(text)
+                || StringMembers.isEach(global.preg_match("/\\A[\\p{Ll}]+\\z/u", text), "isLowercase");
 
         public string normalized(NormalizationForm form = NormalizationForm.C) =>
             global.normalizer_normalize(text, form.value) is string normalized

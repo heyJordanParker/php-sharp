@@ -10,11 +10,14 @@ use crate::classes::date_time;
 use crate::classes::std_class;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
+use crate::mixed::borrowed;
 use crate::mixed::key_of;
 use crate::names;
 use crate::names::Visibility;
 use crate::number;
 use crate::parallel;
+use crate::record::elements;
+use crate::record::read;
 use crate::secret;
 use crate::secret::Refusal;
 use crate::value::Key;
@@ -411,6 +414,32 @@ fn field_of(object: &Reference, field: &DescribedField) -> Result<Mixed, JsonErr
     Ok(unsafe { boxed(at, field.shape.get()) })
 }
 
+/// Whether the value of the shape at `value` is null.
+///
+/// # Safety
+///
+/// As [`boxed`].
+unsafe fn is_null(value: *const u8, shape: &[u8]) -> bool {
+    match shape {
+        [b'?', held @ (b'i' | b'f' | b'b')] => {
+            // SAFETY: the flag that says whether the value is there follows the value.
+            let there = unsafe { value.add(if *held == b'b' { 1 } else { 8 }) };
+            // SAFETY: the flag is one byte.
+            unsafe { read::<u8>(there) == 0 }
+        }
+        // SAFETY: an `Any?` is a value of any type.
+        [b'?', b'a'] | [b'a'] => matches!(*borrowed(&unsafe { read::<Slot>(value) }), Mixed::Null),
+        // SAFETY: any other `T?` is a pointer, null for none.
+        [b'?', ..] => unsafe { read::<usize>(value) == 0 },
+        _ => false,
+    }
+}
+
+/// Whether writing a value of the shape runs no function of the program.
+fn is_plain_shape(shape: &[u8]) -> bool {
+    matches!(shape, [b'i' | b'f' | b'b' | b's'])
+}
+
 struct Encoder {
     out: Vec<u8>,
     flags: u32,
@@ -562,18 +591,94 @@ impl Encoder {
             }
             // A `Map` is an object, and a `Set` an array, whatever they hold.
             Mixed::Map(table) => {
-                let entries = table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot)));
+                let entries = table.iter().map(|(key, slot)| (InPlace(key.held()), InPlace(borrowed(slot))));
                 self.entries(false, table.len(), entries)?;
             }
             Mixed::Set(table) => {
-                let entries = table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot)));
+                let entries = table.iter().map(|(key, slot)| (InPlace(key.held()), InPlace(borrowed(slot))));
                 self.entries(self.flags & FORCE_OBJECT == 0, table.len(), entries)?;
             }
-            Mixed::Object(held) => match std_class::properties(held).or_else(|| date_time::array(held)) {
-                Some(properties) => self.entries(false, properties.len(), properties.iter())?,
-                None => self.object_of(held)?,
-            },
+            Mixed::Object(held) => self.object(held)?,
             Mixed::Resource(_) => return Err(JsonError::UnsupportedType),
+        }
+
+        Ok(())
+    }
+
+    fn object(&mut self, held: &Reference) -> Result<(), JsonError> {
+        // An object of a class of the program is neither of the two PHP writes by its own rules.
+        if held.described().is_some() {
+            return self.object_of(held);
+        }
+        match std_class::properties(held).or_else(|| date_time::array(held)) {
+            Some(properties) => self.entries(false, properties.len(), properties.iter()),
+            None => self.object_of(held),
+        }
+    }
+
+    /// Writes the value of the shape at `value` where it is, as [`Encoder::value`] writes what [`boxed`] makes of it.
+    ///
+    /// # Safety
+    ///
+    /// As [`boxed`].
+    unsafe fn shaped(&mut self, value: *const u8, shape: &[u8]) -> Result<(), JsonError> {
+        match shape {
+            // SAFETY: the caller's contract above.
+            [b'?', ..] if unsafe { is_null(value, shape) } => self.out.extend_from_slice(b"null"),
+            // SAFETY: a `T?` that is there starts with its `T`.
+            [b'?', held @ ..] => return unsafe { self.shaped(value, held) },
+            [b'i', ..] => {
+                // SAFETY: an `int` is an `i64`.
+                let int = unsafe { read::<i64>(value) };
+                self.out.extend_from_slice(itoa::Buffer::new().format(int).as_bytes());
+            }
+            // SAFETY: a `float` is an `f64`.
+            [b'f', ..] => return self.float(unsafe { read::<f64>(value) }),
+            // SAFETY: a `string` is a `Text`.
+            [b's', ..] => return self.string(&unsafe { read::<ManuallyDrop<Text>>(value) }),
+            // A function of the program that an object's writing runs may write the field this is read from, so what holds
+            // objects is held until it is written.
+            // SAFETY: a value of any type is its two words.
+            [b'a', ..] => return self.value(&Mixed::of_slot(&unsafe { read::<Slot>(value) })),
+            [b'o', ..] => {
+                // SAFETY: an object is a `Reference`.
+                let object = unsafe { read::<ManuallyDrop<Reference>>(value) };
+
+                return self.object(&object.hold_for_now());
+            }
+            [b'L', element @ ..] if self.flags & FORCE_OBJECT == 0 => {
+                // SAFETY: a `List` is a `Reference` to its elements.
+                let list = unsafe { read::<ManuallyDrop<Reference>>(value) };
+                let _held = (!is_plain_shape(element)).then(|| list.hold_for_now());
+                // SAFETY: a `List` holds each element as its shape says.
+                let (start, count, size) = unsafe { elements(value, element) };
+                self.open(b'[')?;
+                for index in 0..count {
+                    self.next(index);
+                    // SAFETY: each index is one the list has.
+                    let at = unsafe { start.add(index * size) };
+                    // SAFETY: each element has the shape.
+                    unsafe { self.shaped(at, element) }?;
+                }
+                self.close(b']', count);
+            }
+            [b'M', _, held @ ..] => {
+                // SAFETY: a `Map` is a `Keyed`.
+                let table = unsafe { read::<ManuallyDrop<Keyed>>(value) };
+                // SAFETY: a `Map` is a `Reference` to its entries.
+                let object = unsafe { read::<ManuallyDrop<Reference>>(value) };
+                let _held = (!is_plain_shape(held)).then(|| object.hold_for_now());
+                self.open(b'{')?;
+                for (index, (key, slot)) in table.iter().enumerate() {
+                    self.next(index);
+                    self.name(&key)?;
+                    // SAFETY: a slot holds a value of the shape.
+                    unsafe { self.shaped(slot.as_ptr().cast(), held) }?;
+                }
+                self.close(b'}', table.len());
+            }
+            // SAFETY: the caller's contract above.
+            _ => return self.value(&unsafe { boxed(value, shape) }),
         }
 
         Ok(())
@@ -619,8 +724,17 @@ impl Encoder {
             self.string(class.tag.get())?;
         }
         for field in fields {
-            let value = field_of(object, field)?;
-            if field.omits_null != 0 && matches!(value, Mixed::Null) {
+            // What a function of the program gives is made before anything of it is written.
+            let given = field.read.map(|read| run(read, object)).transpose()?;
+            let shape = field.shape.get();
+            // SAFETY: the offset is of a slot the object has, where no function gives the value.
+            let at = unsafe { object.object().cast::<u8>().add(if given.is_some() { 0 } else { field.offset }) };
+            let null = || match &given {
+                Some(given) => matches!(given, Mixed::Null),
+                // SAFETY: the slot holds a value of the field's shape.
+                None => unsafe { is_null(at, shape) },
+            };
+            if field.omits_null != 0 && null() {
                 continue;
             }
             self.key(&mut written, field.key.get())?;
@@ -628,7 +742,11 @@ impl Encoder {
             if !field.path.get().is_empty() {
                 self.seal = Some(field.path.get());
             }
-            let done = self.value(&value);
+            let done = match &given {
+                Some(given) => self.value(given),
+                // SAFETY: as above.
+                None => unsafe { self.shaped(at, shape) },
+            };
             self.seal = outer;
             done?;
         }
@@ -731,8 +849,12 @@ impl Encoder {
         }
         // In this range the shortest digits are the plain decimal PHP writes.
         if (1e-4..1e15).contains(&float.abs()) {
+            let mut short = [0; 24];
             let mut buffer = zmij::Buffer::new();
-            let written = buffer.format_finite(float).as_bytes();
+            let written = match number::short_decimal(float, &mut short) {
+                Some(written) => written,
+                None => buffer.format_finite(float).as_bytes(),
+            };
             let kept = if self.flags & PRESERVE_ZERO_FRACTION == 0 {
                 written.strip_suffix(b".0").unwrap_or(written)
             } else {
@@ -772,41 +894,62 @@ impl Encoder {
         Held: Borrow<Mixed>,
     {
         let (open, close) = if list { (b'[', b']') } else { (b'{', b'}') };
-        if self.level >= self.depth {
-            return Err(JsonError::Depth);
-        }
-        self.out.push(open);
-        if count == 0 {
-            self.out.push(close);
-
-            return Ok(());
-        }
-        self.level += 1;
+        self.open(open)?;
         for (position, (key, value)) in entries.enumerate() {
-            if position > 0 {
-                self.out.push(b',');
-            }
-            self.line();
+            self.next(position);
             if !list {
-                match key.borrow() {
-                    Key::Word(word) => {
-                        self.out.push(b'"');
-                        self.out.extend_from_slice(itoa::Buffer::new().format(*word).as_bytes());
-                        self.out.push(b'"');
-                    }
-                    Key::Text(text) => self.string(text)?,
-                    Key::Object(_) => no_object_key(),
-                }
-                self.out.push(b':');
-                if self.indent > 0 {
-                    self.out.push(b' ');
-                }
+                self.name(key.borrow())?;
             }
             self.value(value.borrow())?;
         }
-        self.level -= 1;
+        self.close(close, count);
+
+        Ok(())
+    }
+
+    /// Starts an array or an object.
+    fn open(&mut self, with: u8) -> Result<(), JsonError> {
+        if self.level >= self.depth {
+            return Err(JsonError::Depth);
+        }
+        self.level += 1;
+        self.out.push(with);
+
+        Ok(())
+    }
+
+    /// Goes on to the entry at `position`.
+    fn next(&mut self, position: usize) {
+        if position > 0 {
+            self.out.push(b',');
+        }
         self.line();
-        self.out.push(close);
+    }
+
+    /// Ends the array or the object of `count` entries.
+    fn close(&mut self, with: u8, count: usize) {
+        self.level -= 1;
+        if count > 0 {
+            self.line();
+        }
+        self.out.push(with);
+    }
+
+    /// Writes the key of an entry of an object.
+    fn name(&mut self, key: &Key) -> Result<(), JsonError> {
+        match key {
+            Key::Word(word) => {
+                self.out.push(b'"');
+                self.out.extend_from_slice(itoa::Buffer::new().format(*word).as_bytes());
+                self.out.push(b'"');
+            }
+            Key::Text(text) => self.string(text)?,
+            Key::Object(_) => no_object_key(),
+        }
+        self.out.push(b':');
+        if self.indent > 0 {
+            self.out.push(b' ');
+        }
 
         Ok(())
     }
@@ -818,8 +961,34 @@ impl Encoder {
         }
     }
 
+    /// Writes `text` in quotes where it is short and every byte stands as it is, and says whether it did.
+    fn short(&mut self, text: &[u8]) -> bool {
+        if text.len() > SHORT {
+            return false;
+        }
+        self.out.reserve(SHORT + 2);
+        let Some(room) = self.out.spare_capacity_mut().first_chunk_mut::<{ SHORT + 2 }>() else { return false };
+        room[0].write(b'"');
+        let mut plain = true;
+        let (held, rest) = room[1..].split_at_mut(text.len());
+        for (at, &byte) in held.iter_mut().zip(text) {
+            at.write(byte);
+            plain &= PLAIN[usize::from(byte)];
+        }
+        rest[0].write(b'"');
+        if plain {
+            // SAFETY: both quotes and each byte between them are written above.
+            unsafe { self.out.set_len(self.out.len() + text.len() + 2) };
+        }
+
+        plain
+    }
+
     fn string(&mut self, text: &[u8]) -> Result<(), JsonError> {
-        if text.iter().all(|&byte| PLAIN[usize::from(byte)]) {
+        if self.short(text) {
+            return Ok(());
+        }
+        if is_plain(text) {
             self.out.push(b'"');
             self.out.extend_from_slice(text);
             self.out.push(b'"');
@@ -898,6 +1067,25 @@ impl Encoder {
     }
 }
 
+/// The bytes of a text that is written as it is checked.
+const SHORT: usize = 30;
+
+/// Whether a JSON string holds every byte of `text` as it is. It reads the bytes 16 at a time, with no branch in them.
+fn is_plain(text: &[u8]) -> bool {
+    let (runs, rest) = text.as_chunks::<16>();
+    let kept = |byte: u8| {
+        (0x20..0x80).contains(&byte)
+            && !matches!(byte, b'&' | b'\'')
+            && !matches!(byte, b'<' | b'>')
+            && byte != b'"'
+            && byte != b'/'
+            && byte != b'\\'
+    };
+
+    runs.iter().all(|run| run.iter().fold(true, |plain, &byte| plain & kept(byte)))
+        && rest.iter().all(|&byte| PLAIN[usize::from(byte)])
+}
+
 /// The bytes a JSON string holds as they are under every flag.
 const PLAIN: [bool; 256] = {
     let mut plain = [false; 256];
@@ -922,13 +1110,25 @@ const UNREAD: [bool; 256] = {
     unread
 };
 
+/// The float of `number` with its last `decimals` digits after the point.
+#[allow(clippy::float_arithmetic, reason = "the division rounds as reading the decimal does")]
+fn decimal(number: u64, decimals: usize, negative: bool) -> f64 {
+    let size = number as f64 / POWERS[decimals];
+
+    if negative { -size } else { size }
+}
+
+/// The powers of ten that divide the 18 digits a number is read from.
+const POWERS: [f64; 19] =
+    [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18];
+
 /// PHP's `json_decode` of `json` with its objects as arrays, nested no deeper than `depth`.
 ///
 /// # Errors
 ///
 /// Returns the error where PHP returns null with `json_last_error` set.
 pub fn json_decode(json: &[u8], depth: usize) -> Result<Mixed, JsonError> {
-    Decoder::<true> { json, at: 0, depth, level: 0, maps: false, objects: false }.document()
+    Decoder::<true>::new(json, depth).document()
 }
 
 /// PHP's `json_decode` of `json` with each object a `stdClass`, nested no deeper than `depth`.
@@ -937,7 +1137,7 @@ pub fn json_decode(json: &[u8], depth: usize) -> Result<Mixed, JsonError> {
 ///
 /// As [`json_decode`].
 pub(crate) fn json_decode_objects(json: &[u8], depth: usize) -> Result<Mixed, JsonError> {
-    Decoder::<true> { json, at: 0, depth, level: 0, maps: false, objects: true }.document()
+    Decoder::<true> { objects: true, ..Decoder::new(json, depth) }.document()
 }
 
 /// What `Json.parse` reads of `json`, spec section 22: as [`json_decode`] reads it, but an empty object is an empty
@@ -947,7 +1147,7 @@ pub(crate) fn json_decode_objects(json: &[u8], depth: usize) -> Result<Mixed, Js
 ///
 /// As [`json_decode`].
 pub(crate) fn json_read(json: &[u8]) -> Result<Mixed, JsonError> {
-    Decoder::<true> { json, at: 0, depth: DEPTH, level: 0, maps: true, objects: false }.document()
+    Decoder::<true> { maps: true, ..Decoder::new(json, DEPTH) }.document()
 }
 
 /// PHP's `json_validate` of `json`, nested no deeper than `depth`.
@@ -958,7 +1158,7 @@ pub fn json_validate(json: &[u8], depth: usize) -> bool {
 
 /// The error `json_decode` of `json` would give, found with no value built.
 pub(crate) fn checked(json: &[u8], depth: usize) -> Result<(), JsonError> {
-    Decoder::<false> { json, at: 0, depth, level: 0, maps: false, objects: false }.document().map(drop)
+    Decoder::<false>::new(json, depth).document().map(drop)
 }
 
 /// A decoder that keeps no value only checks the document, and answers null.
@@ -969,9 +1169,29 @@ struct Decoder<'json, const KEEP: bool> {
     level: usize,
     maps: bool,
     objects: bool,
+    /// The keys read last, each where [`Decoder::known_key`] looks for it, as most objects have the keys of others.
+    keys: Vec<Option<Key>>,
+    /// The entries of the objects being read, those of the innermost one last.
+    entries: Vec<(Key, Mixed)>,
 }
 
-impl<const KEEP: bool> Decoder<'_, KEEP> {
+/// How many keys a decoder keeps, a power of two.
+const KEYS: usize = 64;
+
+/// The most keys of an object whose entries are compared with each other, and not looked up one by one.
+const FEW: usize = 8;
+
+/// The bytes of a JSON string: those of the document itself, or a text with its escapes read.
+enum Spelled<'json> {
+    Same { bytes: &'json [u8], ascii: bool },
+    Changed(Vec<u8>),
+}
+
+impl<'json, const KEEP: bool> Decoder<'json, KEEP> {
+    fn new(json: &'json [u8], depth: usize) -> Self {
+        Self { json, at: 0, depth, level: 0, maps: false, objects: false, keys: Vec::new(), entries: Vec::new() }
+    }
+
     fn document(&mut self) -> Result<Mixed, JsonError> {
         let value = self.value()?;
         self.space()?;
@@ -1036,9 +1256,15 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
         self.space()?;
         match self.json.get(self.at) {
             Some(b'"') => {
-                let bytes = self.string()?;
+                let read = self.string()?;
+                if !KEEP {
+                    return Ok(Mixed::Null);
+                }
 
-                Ok(if KEEP { Mixed::String(Text::new(bytes)) } else { Mixed::Null })
+                Ok(Mixed::String(match read {
+                    Spelled::Same { bytes, ascii } => Text::of_json(bytes, ascii),
+                    Spelled::Changed(bytes) => Text::new(bytes),
+                }))
             }
             Some(b'-' | b'0'..=b'9') => self.number(),
             Some(b'[') => self.list(),
@@ -1068,12 +1294,12 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
 
     fn list(&mut self) -> Result<Mixed, JsonError> {
         self.enter()?;
-        let mut array = KEEP.then(Array::new);
+        let mut values = Vec::new();
         if !self.takes(b']')? {
             loop {
                 let value = self.value()?;
-                if let Some(array) = &mut array {
-                    array.push(value);
+                if KEEP {
+                    values.push(value);
                 }
                 if !self.takes(b',')? {
                     self.expect(b']')?;
@@ -1083,23 +1309,59 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
         }
         self.level -= 1;
 
-        Ok(array.map_or(Mixed::Null, Mixed::Array))
+        Ok(if KEEP { Mixed::Array(Array::from(values)) } else { Mixed::Null })
+    }
+
+    /// The key of the string that starts at `at`.
+    fn key(&mut self) -> Result<Key, JsonError> {
+        let bytes = match self.string()? {
+            Spelled::Same { bytes, .. } if KEEP => bytes,
+            Spelled::Changed(bytes) => return Ok(key_of(&Text::new(bytes))),
+            Spelled::Same { .. } => return Ok(Key::Word(0)),
+        };
+        if self.keys.is_empty() {
+            self.keys = vec![None; KEYS];
+        }
+        let end = |byte: Option<&u8>| byte.copied().map_or(0, usize::from);
+        let place = (bytes.len() + end(bytes.first()) * 5 + end(bytes.last()) * 17) % KEYS;
+        let known = &mut self.keys[place];
+        match known {
+            Some(Key::Text(text)) if **text == *bytes => {}
+            _ => *known = Some(key_of(&Text::copied(bytes))),
+        }
+
+        known.clone().ok_or(JsonError::Syntax)
+    }
+
+    /// The array of the entries past `from`, where the last of those with one key counts, as PHP's does.
+    fn keyed(&mut self, from: usize) -> Array {
+        let entries = &self.entries[from..];
+        let twice = |(at, (key, _)): (usize, &(Key, Mixed))| entries[..at].iter().any(|(before, _)| before == key);
+        if entries.len() <= FEW && !entries.iter().enumerate().any(twice) {
+            return Array::distinct_of(self.entries.drain(from..));
+        }
+        let mut array = Array::new();
+        for (key, value) in self.entries.drain(from..) {
+            array.insert(key, value);
+        }
+
+        array
     }
 
     fn object(&mut self) -> Result<Mixed, JsonError> {
         self.enter()?;
-        let mut array = KEEP.then(Array::new);
+        let from = self.entries.len();
         if !self.takes(b'}')? {
             loop {
                 self.space()?;
                 if self.json.get(self.at) != Some(&b'"') {
                     return Err(self.unexpected());
                 }
-                let key = self.string()?;
+                let key = self.key()?;
                 self.expect(b':')?;
                 let value = self.value()?;
-                if let Some(array) = &mut array {
-                    array.insert(key_of(&Text::new(key)), value);
+                if KEEP {
+                    self.entries.push((key, value));
                 }
                 if !self.takes(b',')? {
                     self.expect(b'}')?;
@@ -1108,21 +1370,22 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
             }
         }
         self.level -= 1;
+        if !KEEP {
+            return Ok(Mixed::Null);
+        }
+        if self.maps && self.entries.len() == from {
+            return Ok(Mixed::Map(Keyed::of_mixed()));
+        }
+        let array = Mixed::Array(self.keyed(from));
 
-        Ok(array.map_or(Mixed::Null, |array| {
-            if self.maps && array.is_empty() {
-                Mixed::Map(Keyed::of_mixed())
-            } else if self.objects {
-                std_class::to_object(&Mixed::Array(array))
-            } else {
-                Mixed::Array(array)
-            }
-        }))
+        Ok(if self.objects { std_class::to_object(&array) } else { array })
     }
 
-    fn digits(&mut self) -> usize {
+    /// Reads digits onto `number`, and gives how many. `number` is right while all of them are 19 at most.
+    fn digits(&mut self, number: &mut u64) -> usize {
         let from = self.at;
-        while self.json.get(self.at).is_some_and(u8::is_ascii_digit) {
+        while let Some(digit) = self.json.get(self.at).map(|byte| byte.wrapping_sub(b'0')).filter(|digit| *digit < 10) {
+            *number = number.wrapping_mul(10).wrapping_add(u64::from(digit));
             self.at += 1;
         }
 
@@ -1131,28 +1394,45 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
 
     fn number(&mut self) -> Result<Mixed, JsonError> {
         let from = self.at;
-        self.at += usize::from(self.json[self.at] == b'-');
+        let negative = self.json[self.at] == b'-';
+        self.at += usize::from(negative);
+        let mut number = 0;
+        let mut whole = 1;
         if self.json.get(self.at) == Some(&b'0') {
             self.at += 1;
-        } else if self.digits() == 0 {
-            return Err(JsonError::Syntax);
+        } else {
+            whole = self.digits(&mut number);
+            if whole == 0 {
+                return Err(JsonError::Syntax);
+            }
         }
         let mut float = false;
+        let mut decimals = 0;
         if self.json.get(self.at) == Some(&b'.') && self.json.get(self.at + 1).is_some_and(u8::is_ascii_digit) {
             self.at += 1;
-            self.digits();
+            decimals = self.digits(&mut number);
             float = true;
         }
+        let mut exponent = false;
         if matches!(self.json.get(self.at), Some(b'e' | b'E')) {
             let sign = usize::from(matches!(self.json.get(self.at + 1), Some(b'+' | b'-')));
             if self.json.get(self.at + 1 + sign).is_some_and(u8::is_ascii_digit) {
                 self.at += 1 + sign;
-                self.digits();
+                self.digits(&mut 0);
                 float = true;
+                exponent = true;
             }
         }
         if !KEEP {
             return Ok(Mixed::Null);
+        }
+        // 18 digits fit an `int`. A number below 2^53 and a power of ten up to 10^22 are floats, so what the one
+        // divided by the other rounds to is the float nearest to the number.
+        if !float && whole <= 18 {
+            return Ok(Mixed::Int(if negative { -number.cast_signed() } else { number.cast_signed() }));
+        }
+        if !exponent && whole + decimals <= 18 && number < 1 << 53 {
+            return Ok(Mixed::Float(decimal(number, decimals, negative)));
         }
         let written = std::str::from_utf8(&self.json[from..self.at]).map_err(|_| JsonError::Syntax)?;
         if !float && let Ok(int) = written.parse() {
@@ -1163,9 +1443,10 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
     }
 
     /// The bytes of the string that starts at `at`.
-    fn string(&mut self) -> Result<Vec<u8>, JsonError> {
+    fn string(&mut self) -> Result<Spelled<'json>, JsonError> {
         self.at += 1;
         let mut out = Vec::new();
+        let mut ascii = true;
         let mut written = self.at;
         loop {
             let Some(&byte) = self.json.get(self.at) else {
@@ -1185,20 +1466,20 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
                     let run = rest.iter().position(|&byte| !UNREAD[usize::from(byte)]);
                     self.at += run.unwrap_or(rest.len());
                 }
-                _ => self.at += self.character().ok_or(JsonError::Utf8)?,
+                _ => {
+                    ascii = false;
+                    self.at += self.character().ok_or(JsonError::Utf8)?;
+                }
             }
         }
-        let rest = &self.json[written..self.at];
+        let bytes = &self.json[written..self.at];
         self.at += 1;
-        if !KEEP {
-            return Ok(Vec::new());
+        if !KEEP || out.is_empty() {
+            return Ok(Spelled::Same { bytes, ascii });
         }
-        if out.is_empty() {
-            return Ok(rest.to_vec());
-        }
-        out.extend_from_slice(rest);
+        out.extend_from_slice(bytes);
 
-        Ok(out)
+        Ok(Spelled::Changed(out))
     }
 
     fn hex(&self, from: usize) -> Option<u32> {

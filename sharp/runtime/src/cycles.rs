@@ -608,14 +608,19 @@ mod tests {
     }
 
     #[test]
-    fn only_an_array_that_held_an_array_is_recorded_and_once() {
+    fn only_an_array_that_held_an_object_is_recorded_and_once() {
+        let object = || Mixed::Object(Reference::new(Parent { children: Array::new() }));
         let mut list = Array::list([Mixed::Int(1), Mixed::Int(2)]);
         let mut table = Array::new();
         table.insert(Key::Text(Text::new(b"name".to_vec())), Mixed::text(b"value"));
         assert_eq!((recorded_after(&list), recorded_after(&table)), (0, 0));
 
-        list.push(Mixed::Array(Array::new()));
+        list.push(Mixed::Array(Array::list([Mixed::Int(3)])));
         table.insert(Key::Text(Text::new(b"children".to_vec())), Mixed::Array(Array::new()));
+        assert_eq!((recorded_after(&list), recorded_after(&table)), (0, 0));
+
+        list.push(Mixed::Array(Array::list([object()])));
+        table.insert(Key::Text(Text::new(b"children".to_vec())), object());
         assert_eq!(recorded_after(&list), 1);
         // The array, and the table that holds its entries.
         let mut written = table.clone();

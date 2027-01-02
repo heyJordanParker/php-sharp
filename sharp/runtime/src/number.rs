@@ -133,6 +133,46 @@ fn written_digits(value: f64, precision: Option<usize>, written: &mut [u8; 64]) 
     (start, e, if negative { -exponent } else { exponent })
 }
 
+/// The shortest decimal that reads back as `value`, when it has three decimals at most, with `.0` for a whole number.
+///
+/// No two decimals of 15 digits are one float, so a thousandth that reads back as the value has the digits of the
+/// shortest one.
+#[allow(clippy::float_arithmetic, clippy::suboptimal_flops, reason = "the division says whether the digits are right")]
+pub(crate) fn short_decimal(value: f64, out: &mut [u8; 24]) -> Option<&[u8]> {
+    const THOUSAND: f64 = 1000.0;
+
+    let size = value.abs();
+    // No negative zero, and no thousandths of 16 digits.
+    if value == 0.0 || size >= 1e12 {
+        return None;
+    }
+    let thousandths = (size * THOUSAND + 0.5) as u64;
+    if thousandths as f64 / THOUSAND != size {
+        return None;
+    }
+    let mut buffer = itoa::Buffer::new();
+    let whole = buffer.format(thousandths / 1000).as_bytes();
+    let part = (thousandths % 1000) as u16;
+    let mut end = 0;
+    if value < 0.0 {
+        out[0] = b'-';
+        end = 1;
+    }
+    out[end..end + whole.len()].copy_from_slice(whole);
+    end += whole.len();
+    let digits = [b'.', b'0' + (part / 100) as u8, b'0' + (part / 10 % 10) as u8, b'0' + (part % 10) as u8];
+    out[end..end + 4].copy_from_slice(&digits);
+    end += 2;
+    if !part.is_multiple_of(100) {
+        end += 1;
+        if !part.is_multiple_of(10) {
+            end += 1;
+        }
+    }
+
+    Some(&out[..end])
+}
+
 /// zend_gcvt: `value` in `precision` digits, or in the fewest that read back as it.
 pub(crate) fn float_text(value: f64, precision: Option<usize>) -> Vec<u8> {
     if value.is_nan() {
@@ -140,6 +180,13 @@ pub(crate) fn float_text(value: f64, precision: Option<usize>) -> Vec<u8> {
     }
     if value.is_infinite() {
         return if value < 0.0 { &b"-INF"[..] } else { b"INF" }.to_vec();
+    }
+    // Below 10^11 a thousandth has 14 digits at most, which neither precision rounds.
+    if matches!(precision, None | Some(14)) && value.abs() < 1e11 {
+        let mut short = [0; 24];
+        if let Some(written) = short_decimal(value, &mut short) {
+            return written.strip_suffix(b".0").unwrap_or(written).to_vec();
+        }
     }
     let mut written = [0; 64];
     let exact = precision.and_then(|precision| exact_digits(value, precision));
@@ -241,6 +288,16 @@ fn digits(text: &[u8]) -> usize {
 
 /// `zval_get_long` of a string: `is_numeric_string` with trailing text allowed, and a float cut to an int.
 fn leading_number(text: &[u8]) -> i64 {
+    // Most texts are digits alone, and 18 of them fit.
+    if (1..=18).contains(&text.len())
+        && let Some(number) = text.iter().try_fold(0, |number, &byte| {
+            let digit = byte.wrapping_sub(b'0');
+
+            (digit < 10).then(|| number * 10 + i64::from(digit))
+        })
+    {
+        return number;
+    }
     let Some((number, float)) = numeric_prefix(text) else {
         return 0;
     };

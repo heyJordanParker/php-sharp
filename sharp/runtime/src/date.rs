@@ -1,5 +1,6 @@
 //! ext/date's functions, over timelib and the timezone database PHP compiles in.
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::CStr;
@@ -144,7 +145,11 @@ mod timelib {
             offset: *mut c_longlong,
             changes: *mut c_int,
         ) -> c_int;
-        pub(super) fn sharp_date_zone_offset(rules: *mut c_void, timestamp: c_longlong) -> c_longlong;
+        pub(super) fn sharp_date_zone_offset(
+            rules: *mut c_void,
+            timestamp: c_longlong,
+            from: *mut c_longlong,
+        ) -> c_longlong;
         pub(super) fn sharp_date_zone(name: *const c_char) -> *mut c_void;
         pub(super) fn sharp_date_offset(
             zone: *mut c_void,
@@ -276,9 +281,64 @@ enum Named {
     Fixed(i64),
 }
 
+/// Times in a row, both ends included, at which a zone has one offset.
+#[derive(Debug, Clone, Copy)]
+struct Span {
+    from: i64,
+    to: i64,
+    offset: i64,
+}
+
+/// How far past a time a zone is asked whether it still has the same offset, in seconds.
+const WEEK: i64 = 7 * 86_400;
+
+/// How many spans of a zone are kept: of two years with a summer time each.
+const SPANS: usize = 4;
+
+/// A zone this thread has asked of.
+struct Kept {
+    named: Named,
+    /// The offsets it had last, so a time near another one costs no search of the rules, which write out the
+    /// transitions of three years for a time past the last one the database lists.
+    spans: Cell<[Span; SPANS]>,
+}
+
+impl Kept {
+    fn new(named: Named) -> Self {
+        // A span that ends before it starts holds no time.
+        Self { named, spans: Cell::new([Span { from: 1, to: 0, offset: 0 }; SPANS]) }
+    }
+
+    /// The offset of a zone with the rules at the time.
+    fn offset(&self, rules: *mut c_void, at: i64) -> i64 {
+        let mut spans = self.spans.get();
+        if let Some(span) = spans.iter().find(|span| (span.from..=span.to).contains(&at)) {
+            return span.offset;
+        }
+        let asked = |at: i64| {
+            let mut from = at;
+            // SAFETY: the rules are timelib's, which this thread keeps as long as it runs, and `from` takes a time.
+            let offset = unsafe { timelib::sharp_date_zone_offset(rules, at, &raw mut from) };
+
+            (offset, from)
+        };
+        let (offset, from) = asked(at);
+        let later = at.saturating_add(WEEK);
+        let to = if asked(later).1 == from { later } else { at };
+        // The span of this one grows, or else the oldest goes.
+        let place = spans.iter().position(|span| span.from == from && span.to >= from).unwrap_or(SPANS - 1);
+        let to = if spans[place].from == from { to.max(spans[place].to) } else { to };
+        spans[..=place].rotate_right(1);
+        spans[0] = Span { from, to, offset };
+        self.spans.set(spans);
+
+        offset
+    }
+}
+
 thread_local! {
     /// Each name this thread has asked of, read once.
-    static NAMED: RefCell<HashMap<Box<[u8]>, Named>> = RefCell::default();
+    static NAMED: RefCell<HashMap<Box<[u8]>, Kept, foldhash::fast::RandomState>> = RefCell::default();
 }
 
 fn read(name: &[u8]) -> Option<Named> {
@@ -302,21 +362,17 @@ pub fn zone_of(name: &[u8], timestamp: i64) -> Option<ZoneAt> {
     if name == b"UTC" {
         return Some(ZoneAt { offset: 0, rules: true, changes: false });
     }
-    let named = NAMED.with_borrow(|kept| kept.get(name).copied()).or_else(|| {
-        let named = read(name)?;
-        NAMED.with_borrow_mut(|kept| kept.insert(name.into(), named));
-
-        Some(named)
-    })?;
-
-    Some(match named {
-        Named::Rules { rules, changes } => {
-            // SAFETY: the rules are timelib's, which this thread keeps as long as it runs.
-            let offset = unsafe { timelib::sharp_date_zone_offset(rules, timestamp) };
-
-            ZoneAt { offset, rules: true, changes }
-        }
+    let at = |kept: &Kept| match kept.named {
+        Named::Rules { rules, changes } => ZoneAt { offset: kept.offset(rules, timestamp), rules: true, changes },
         Named::Fixed(offset) => ZoneAt { offset, rules: false, changes: false },
+    };
+
+    NAMED.with_borrow(|kept| kept.get(name).map(at)).or_else(|| {
+        let kept = Kept::new(read(name)?);
+        let answer = at(&kept);
+        NAMED.with_borrow_mut(|named| named.insert(name.into(), kept));
+
+        Some(answer)
     })
 }
 

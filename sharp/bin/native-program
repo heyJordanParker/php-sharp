@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls processes files php_globals php_command hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections walks parse text_parse text_calls processes files php_globals php_command hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -5055,6 +5055,220 @@ if ((memory > 32)); then
   exit 1
 fi
 echo "The native program's collections of any values held $memory MB."
+}
+
+# A walk of a `List` while the function it calls changes the variable or the field the `List` came from, and what a
+# function gives back of a `List` its caller made for it.
+walks() {
+cd "$project"
+"$sharp" new console walks-app
+cd walks-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const walks = new Walks(3);
+        for (const line of walks.lines()) {
+            this.console.writeLine(line);
+        }
+    }
+}
+SHARP
+cat > app/Tag.sharp <<'SHARP'
+namespace App;
+
+internal class Tag
+{
+    public Tag(
+        public string name { get; },
+        public int size { get; },
+    ) {}
+}
+SHARP
+cat > app/Walks.sharp <<'SHARP'
+namespace App;
+
+internal class Walks
+{
+    private List<Tag> tags;
+
+    public Walks(private int count)
+    {
+        this.tags = Walks.made("own", count);
+    }
+
+    public List<string> lines()
+    {
+        let list = Walks.made("local", this.count);
+        const cleared = list.map((Tag tag) => {
+            list = [new Tag("new" + tag.name, 0)];
+
+            return tag.name;
+        });
+        const grown = Walks.made("grown", this.count);
+        const names = grown.fold("", (string text, Tag tag) => text + tag.name + ",");
+        const own = this.tags.map((Tag tag) => {
+            this.tags.clear();
+            this.tags.add(tag);
+
+            return `${tag.name}${this.tags.count()}`;
+        });
+        const ownNames = this.tags.map((Tag tag) => tag.name).join(" ");
+        this.tags = Walks.made("again", this.count);
+        const all = this.tags.all((Tag tag) => {
+            this.tags = [];
+
+            return tag.name.startsWith("again");
+        });
+        const sum = (int total, int value) => total + value;
+        const numbers = [3, 1, 2];
+        const bound = this.count;
+
+        return [
+            `${cleared.join(" ")} ${list.map((Tag tag) => tag.name).join(" ")}`,
+            names,
+            `${own.join(" ")} ${ownNames}`,
+            `${all} ${this.tags.count()}`,
+            `${numbers.fold(10, sum)} ${numbers.fold(0, (int total, int value) => total * bound + value)}`,
+            `${numbers.all((int value) => value < bound)} ${numbers.all((int value) => value <= bound)}`,
+            `${numbers.fold(0.5, (float total, int value) => total + (float) value)}`,
+            Walks.first(Walks.made("first", 2)).name + Walks.replaced(Walks.made("replaced", 2)).name,
+            Walks.last(Walks.made("last", this.count)).name + Walks.largest(Walks.made("largest", this.count)),
+            Walks.joined(Walks.made("joined", this.count), Walks.made("other", 1)),
+            this.stopped(Walks.made("stopped", this.count)),
+            Walks.nested([Walks.made("a", 2), Walks.made("b", 2)]),
+            Walks.swapped(Walks.made("swapped", this.count)),
+        ];
+    }
+
+    private static List<Tag> made(string name, int count)
+    {
+        List<Tag> tags = [];
+        for (int i = 0; i < count; i++) {
+            tags.add(new Tag(`${name}${i}`, (i * 7) % 5));
+        }
+
+        return tags;
+    }
+
+    private static Tag first(List<Tag> tags)
+    {
+        const first = tags[0];
+
+        return first;
+    }
+
+    private static Tag replaced(List<Tag> tags)
+    {
+        let held = tags;
+        const first = held[0];
+        held = [];
+
+        return held.isEmpty() ? first : held[0];
+    }
+
+    private static Tag last(List<Tag> tags)
+    {
+        let last = tags[0];
+        for (const tag of tags) {
+            last = tag;
+        }
+
+        return last;
+    }
+
+    private static string largest(List<Tag> tags)
+    {
+        let largest = tags[0];
+        for (const tag of tags) {
+            if (tag.size > largest.size) {
+                largest = tag;
+            }
+        }
+
+        return largest.name;
+    }
+
+    private static string joined(List<Tag> tags, List<Tag> more)
+    {
+        let walked = tags;
+        let text = "";
+        for (int turn = 0; turn < 2; turn++) {
+            for (const tag of walked) {
+                text += tag.name + ";";
+            }
+            walked = more;
+        }
+
+        return text;
+    }
+
+    private string stopped(List<Tag> tags)
+    {
+        let seen = "";
+        try {
+            tags.map((Tag tag) => {
+                seen += tag.name;
+
+                return tag.size > 1 ? throw new ArgumentException(tag.name) : tag.size;
+            });
+        } catch (ArgumentException failure) {
+            seen += "!" + failure.getMessage();
+        }
+
+        return seen;
+    }
+
+    private static string nested(List<List<Tag>> lists)
+    {
+        let text = "";
+        for (const list of lists) {
+            const first = list[0];
+            text += first.name + list.map((Tag tag) => tag.name).join("");
+        }
+
+        return text;
+    }
+
+    private static string swapped(List<Tag> tags)
+    {
+        const one = tags[0];
+        const two = tags[1];
+        let changed = tags;
+        changed[0] = two;
+        changed[1] = one;
+        changed[2] = new Tag("fresh", 1);
+        changed.removeAll((Tag tag) => tag.name == one.name);
+
+        return `${one.name}${two.name}${changed.map((Tag tag) => tag.name).join("")}${tags.count()}`;
+    }
+}
+SHARP
+"$sharp" debug native "$project/walks" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/walks" | diff - <(cat <<'OUTPUT'
+local0 local1 local2 newlocal2
+grown0,grown1,grown2,
+own01 own11 own21 own2
+true 0
+16 32
+false true
+6.5
+first0replaced0
+last2largest2
+joined0;joined1;joined2;other0;
+stopped0stopped1!stopped1
+a0a0a1b0b0b1
+swapped0swapped1swapped1fresh3
+OUTPUT
+)
+echo "The native program walked each \`List\` as it was when the walk began."
 }
 
 # `parse` of a `List`, a `Map` and a `Set`: what fits, each part that doesn't under its path, and a `match` with two arms

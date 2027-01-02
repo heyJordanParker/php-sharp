@@ -14,15 +14,16 @@ fn texts() -> Vec<Vec<u8>> {
     let mut texts = vec![Vec::new()];
     for length in 0..3 {
         let longest: Vec<Vec<u8>> = texts.iter().filter(|text| text.len() == length).cloned().collect();
-        texts
-            .extend(longest.iter().flat_map(|text| letters.iter().map(move |&letter| [&text[..], &[letter]].concat())));
+        texts.extend(
+            longest.iter().flat_map(|text| letters.iter().map(move |&letter| [text.as_slice(), &[letter]].concat())),
+        );
     }
-    let mut state = 7_usize;
+    let mut state = 7usize;
     for length in [15, 16, 17, 31, 33, 64, 65, 200, 255, 256, 257, 700] {
         let next = || {
             state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345) % (1 << 31);
 
-            letters[state / 65_536 % letters.len()]
+            letters[state / 0x0001_0000 % letters.len()]
         };
         texts.push(std::iter::repeat_with(next).take(length).collect());
         texts.push(vec![b' '; length]);
@@ -61,12 +62,12 @@ fn a_text_changes_its_case_as_the_tables_of_unicode_say() {
         let held = Text::new(text.to_vec());
         for mode in (0..8).filter(|_| text.is_ascii()) {
             let changed = quiet(|warn| mbstring::mb_convert_case(text, mode, Some(b"UTF-8"), warn));
-            let given = match mode % 4 {
+            let given = match mode & 3 {
                 0 => ascii::cased(&held, true),
                 2 => ascii::titled(&held),
                 _ => ascii::cased(&held, false),
             };
-            assert_eq!(read(&given), &changed[..], "{text:?} in mode {mode}");
+            assert_eq!(read(&given), &*changed, "{text:?} in mode {mode}");
         }
         for upper in [true, false] {
             let Some(given) = ascii::first_cased(&held, upper) else {
@@ -88,9 +89,9 @@ fn a_text_changes_its_case_as_the_tables_of_unicode_say() {
 #[test]
 fn a_word_goes_on_past_what_unicode_ignores_in_it() {
     for text in texts() {
-        let longer = [&text[..], "é".as_bytes()].concat();
+        let longer = [text.as_slice(), "é".as_bytes()].concat();
         let changed =
-            quiet(|warn| mbstring::mb_convert_case(&longer[..], mbstring::MB_CASE_TITLE, Some(b"UTF-8"), warn));
+            quiet(|warn| mbstring::mb_convert_case(longer.as_slice(), mbstring::MB_CASE_TITLE, Some(b"UTF-8"), warn));
         assert_eq!(*read(&ascii::titled(&Text::new(text.clone()))), changed[..text.len()], "{text:?}");
     }
 }
@@ -117,7 +118,7 @@ fn a_text_is_trimmed_and_padded_as_its_characters_are() {
                     _ => mbstring::mb_rtrim(text, characters, None, warn),
                 });
                 if let Some(given) = ascii::trimmed(&held, characters, start, end) {
-                    assert_eq!(read(&given), &trimmed[..], "{text:?} without {characters:?}");
+                    assert_eq!(read(&given), &*trimmed, "{text:?} without {characters:?}");
                 }
             }
         }
@@ -125,7 +126,7 @@ fn a_text_is_trimmed_and_padded_as_its_characters_are() {
             for side in [0, 1] {
                 let padded = quiet(|warn| mbstring::mb_str_pad(text, width, pad.as_bytes(), side, None, warn));
                 if let Some(given) = ascii::padded(&held, width, &Text::new(pad.into()), side == 0) {
-                    assert_eq!(read(&given), &padded[..], "{text:?} to {width} with {pad}");
+                    assert_eq!(read(&given), &*padded, "{text:?} to {width} with {pad}");
                 }
             }
         }
@@ -157,8 +158,8 @@ fn a_text_is_escaped_for_html_and_read_back_as_php_does() {
 #[test]
 fn each_byte_is_two_digits_of_sixteen() {
     let every: Vec<u8> = (0..=255).collect();
-    let written: String = every.iter().map(|byte| format!("{byte:02x}")).collect();
-    assert_eq!(string::bin2hex(&every), written.as_bytes());
+    let written: Vec<String> = every.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(string::bin2hex(&every), written.concat().as_bytes());
     assert_eq!(string::bin2hex(b""), b"");
 }
 
@@ -175,7 +176,7 @@ fn a_text_made_of_others_knows_of_its_bytes_what_they_know() {
                     let joined = [first, second, third].map(Text::clone);
                     // SAFETY: the array holds its three texts.
                     let text = unsafe { sharp_text_join(joined.as_ptr(), joined.len()) };
-                    assert_eq!(read(&text), [&first[..], &second[..], &third[..]].concat());
+                    assert_eq!(read(&text), [&**first, &**second, &**third].concat());
                     for from in [0, text.len() / 2] {
                         assert_eq!(read(&text.part(&text[from..])), &text[from..]);
                     }

@@ -78,6 +78,7 @@ mod declared;
 mod facts;
 mod goto;
 mod keys;
+mod lambdas;
 mod layouts;
 mod parse;
 mod trace;
@@ -527,11 +528,14 @@ fn emit<'context>(
     let copies = Copies::new(context, module, program);
     let constructors = borrow::constructors(program);
     let written_fields = borrow::written(program, &constructors);
+    let lambdas = lambdas::known(program);
     let traces = trace::Traces::new(module);
     for (function, value) in program.functions.iter().zip(&functions) {
         traces.declare(context, *value, function);
     }
-    let writer = |value| Writer {
+    let writer = |id, value| Writer {
+        id,
+        lambdas: &lambdas,
         copies: &copies,
         shared: false,
         context,
@@ -568,7 +572,7 @@ fn emit<'context>(
     };
     for (id, (function, value)) in program.functions.iter().zip(&functions).enumerate() {
         let lender = Some(borrow::Lender::new(function, constructors.contains(&id), false, &written_fields[id]));
-        let written = Writer { lender, ..writer(*value) };
+        let written = Writer { lender, ..writer(id, *value) };
         // Every call of a function with a subprogram says where it is, also those before its first line.
         written.located(0);
         written.write(function)?;
@@ -628,7 +632,7 @@ fn emit<'context>(
     if checks_classes || by_name.iter().any(|name| module.get_function(name).is_some()) {
         let constructor = module.add_function("declare.names", nothing.fn_type(&[], false), Some(Linkage::Internal));
         let mut declaring = Declarations::new(context);
-        let names = writer(constructor);
+        let names = writer(usize::MAX, constructor);
         let shape = [pointer.into(); 6];
         let declare_class = module.add_function("sharp_declare_class", nothing.fn_type(&shape, false), None);
         let byte = context.i8_type();
@@ -655,7 +659,7 @@ fn emit<'context>(
             traces.declare(context, value, function);
             let kept = context.create_enum_attribute(Attribute::get_named_enum_kind_id("noinline"), 0);
             value.add_attribute(AttributeLoc::Function, kept);
-            let writer = writer(value);
+            let writer = writer(usize::MAX, value);
             let writer = if shared { Writer { shared, counting: &atomic, ..writer } } else { writer };
             writer.located(0);
             writer.write(function)?;
@@ -901,7 +905,8 @@ fn emit<'context>(
         while let Some(id) = copies.next() {
             let function = &program.functions[id];
             let lender = Some(borrow::Lender::new(function, constructors.contains(&id), true, &written_fields[id]));
-            let writer = Writer { shared: true, lender, counting: &atomic, ..writer(copies.function(FunctionId(id))) };
+            let writer =
+                Writer { shared: true, lender, counting: &atomic, ..writer(id, copies.function(FunctionId(id))) };
             writer.write(function)?;
         }
         let slots: Vec<usize> = copies.slots.borrow().iter().copied().collect();
@@ -1492,7 +1497,7 @@ struct Layout<'context> {
 const APP: u64 = 1 << 59;
 
 /// What the word of a `string`'s hash says of an ASCII one, as sharp/runtime lays it out.
-pub const KNOWN_ASCII: u64 = 1 << 55 | 1 << 54;
+pub const KNOWN_ASCII: u64 = (1 << 55) | (1 << 54);
 
 /// A value, and whether something else holds it while it is read.
 type Lent<'context> = (BasicValueEnum<'context>, bool);
@@ -1899,6 +1904,9 @@ fn take_own<'context>(
 
 /// Writes one function's body.
 struct Writer<'context, 'program, 'body> {
+    /// The number of the program's function being written.
+    id: usize,
+    lambdas: &'program lambdas::Known,
     context: &'context Context,
     debug: &'program DebugInfoBuilder<'context>,
     /// Whether the function being written keeps what it was called with, and its name.
@@ -4076,14 +4084,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 phi.add_incoming(&[(&first, first_end), (&second, second_end)]);
                 phi.as_basic_value()
             }
-            Expression::Call(id, arguments) => {
-                let mark = self.kept.len();
-                let arguments = self.passed(arguments)?;
-                let arguments: Vec<BasicMetadataValueEnum<'context>> = arguments.into_iter().map(Into::into).collect();
-                let call = self.builder.build_call(self.program_function(id.0), &arguments, "")?;
-                self.returned(mark)?;
-                return self.result(call.try_as_basic_value().basic());
-            }
+            Expression::Call(id, arguments) => return self.call(*id, arguments),
             Expression::Parallel(id, arguments, count) => self.parallel(*id, arguments, count)?,
             Expression::Throw(exception, kind) => {
                 let thrown = self.value(exception)?.into_pointer_value();
@@ -5229,12 +5230,40 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(object.into())
     }
 
+    fn call(
+        &mut self,
+        id: FunctionId,
+        arguments: &'body [Expression],
+    ) -> Result<Option<BasicValueEnum<'context>>, Failure> {
+        let mark = self.kept.len();
+        let arguments = self.passed(arguments)?;
+        let arguments: Vec<BasicMetadataValueEnum<'context>> = arguments.into_iter().map(Into::into).collect();
+        let call = self.builder.build_call(self.program_function(id.0), &arguments, "")?;
+        self.returned(mark)?;
+
+        self.result(call.try_as_basic_value().basic())
+    }
+
+    /// The function of the lambda a call of the slot runs, when the object is a parameter that always holds that one.
+    fn known_lambda(&self, slot: usize, arguments: &[Expression]) -> Option<FunctionId> {
+        let Some(Expression::Local(object)) = arguments.first().filter(|_| slot == 0) else {
+            return None;
+        };
+        // A parameter that is given another value is no longer lent.
+        self.lender.as_ref().filter(|lender| lender.local(*object))?;
+
+        self.lambdas.get(&(self.id, object.0)).copied()
+    }
+
     fn invoke(
         &mut self,
         slot: usize,
         returns: Option<Type>,
         arguments: &'body [Expression],
     ) -> Result<Option<BasicValueEnum<'context>>, Failure> {
+        if let Some(lambda) = self.known_lambda(slot, arguments) {
+            return self.call(lambda, arguments);
+        }
         let pointer = self.context.ptr_type(AddressSpace::default());
         let mark = self.kept.len();
         let values = self.passed(arguments)?;

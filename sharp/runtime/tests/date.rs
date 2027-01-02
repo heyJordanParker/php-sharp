@@ -116,3 +116,34 @@ fn a_zone_answers_as_php_does() {
     }
     assert_eq!(zone_of(b"Nowhere", 0), None);
 }
+
+#[test]
+fn a_zone_asked_of_many_times_answers_as_one_asked_once() {
+    const ZONES: [&[u8]; 9] = [
+        b"Europe/Berlin",
+        b"America/New_York",
+        b"America/St_Johns",
+        b"Asia/Kolkata",
+        b"Africa/Casablanca",
+        b"Australia/Lord_Howe",
+        b"Antarctica/Troll",
+        b"EST5EDT",
+        b"Etc/GMT+5",
+    ];
+    // A day is less than the week a zone is asked ahead, and the years reach from before the first transition to past
+    // the last one the database lists.
+    let near = (0..40).map(|day| 1_743_000_000 + day * 40_000);
+    let far = (0..60).map(|step| -4_000_000_000 + step * 157_000_003);
+    let changes = [1_806_195_600, 1_806_195_599, 1_824_944_400, 1_824_944_399, i64::MAX / 4, -(1 << 50)];
+    let times: Vec<i64> = near.chain(far).chain(changes).collect();
+    for zone in ZONES {
+        let alone = |at: i64| std::thread::spawn(move || zone_of(zone, at)).join().ok().flatten();
+        let expected: Vec<_> = times.iter().map(|&at| alone(at)).collect();
+        for _ in 0..2 {
+            let kept: Vec<_> = times.iter().map(|&at| zone_of(zone, at)).collect();
+            assert_eq!(kept, expected, "{}", String::from_utf8_lossy(zone));
+        }
+        let back: Vec<_> = times.iter().rev().map(|&at| zone_of(zone, at)).collect();
+        assert!(back.iter().rev().eq(&expected), "{}", String::from_utf8_lossy(zone));
+    }
+}

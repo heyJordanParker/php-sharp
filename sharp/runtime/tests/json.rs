@@ -5,6 +5,7 @@ use sharp_runtime::json::json_encode;
 use sharp_runtime::json::json_validate;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
+use sharp_runtime::mixed::text_of;
 
 fn encode(value: &Mixed, flags: u32) -> String {
     match json_encode(value, flags, json::DEPTH) {
@@ -140,4 +141,75 @@ fn json_validate_takes_what_json_decode_takes() {
         assert!(!json_validate(invalid.as_bytes(), 512), "{invalid}");
     }
     assert!(!json_validate(b"[[1]]", 2) && json_validate(b"[[1]]", 3));
+}
+
+#[test]
+fn a_float_is_written_as_its_shortest_decimal_and_read_back_as_itself() {
+    let mut seed = 7u64;
+    let mut next = || {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+
+        seed >> 20
+    };
+    let mut floats = vec![0.1, 0.001, 0.0011, 0.002_5, 999_999_999_999.999, 1e12, 99_999_999_999.999, 0.3, 0.1 + 0.2];
+    for _ in 0..20_000 {
+        let thousandths = (next() % 1_000_000_000_000_000) >> (next() % 50);
+        let float = (thousandths as f64 + 1.0) / 1000.0;
+        floats.extend([float, -float, float.next_up(), float.next_down(), float / 7.0]);
+    }
+    for float in floats.into_iter().filter(|float| (1e-4..1e15).contains(&float.abs())) {
+        let written = format!("{float:?}");
+        let plain = written.strip_suffix(".0").unwrap_or(&written);
+
+        assert_eq!(encode(&Mixed::Float(float), 1 << 10), written);
+        assert_eq!(encode(&Mixed::Float(float), 0), plain);
+        let read = json_decode(written.as_bytes(), 9);
+        assert!(matches!(read, Ok(Mixed::Float(read)) if read.to_bits() == float.to_bits()), "{written}: {read:?}");
+    }
+}
+
+#[test]
+fn a_float_has_fourteen_digits_as_text() {
+    for thousandths in
+        (1u64..50).flat_map(|shift| [(1 << shift) + 1, (1 << shift) * 1000, 10u64.pow(shift as u32 % 15)])
+    {
+        let float = (thousandths % 100_000_000_000_000) as f64 / 1000.0;
+        let text = text_of(&Mixed::Float(float), &mut |_| {});
+
+        assert_eq!(String::from_utf8_lossy(&text), format!("{float}"));
+    }
+}
+
+#[test]
+fn json_decode_keeps_each_key_of_objects_whose_keys_are_alike() {
+    let object = |from: usize, count: usize| {
+        let entries: Vec<String> = (from..from + count).map(|at| format!("\"k{at:03}e\":{at}")).collect();
+
+        format!("{{{}}}", entries.join(","))
+    };
+    for count in [1, 7, 8, 9, 90] {
+        let list = format!("[{},{},{}]", object(0, count), object(90, count), object(0, count));
+
+        assert_eq!(again(list.as_bytes()), Ok(list));
+    }
+    let twice = r#"{"a":{"b":1,"b":2},"c":0,"a":3,"0":1,"1":2,"0":3}"#;
+    assert_eq!(again(twice.as_bytes()).as_deref(), Ok(r#"{"a":3,"c":0,"0":3,"1":2}"#));
+    assert_eq!(again(br#"[{"0":1,"1":2},{"1":1,"0":2}]"#).as_deref(), Ok(r#"[[1,2],{"1":1,"0":2}]"#));
+}
+
+#[test]
+fn json_encode_writes_a_text_of_any_length_as_it_is_or_escaped() {
+    for length in 0..70 {
+        let text = "x".repeat(length);
+        assert_eq!(encode(&Mixed::text(text.as_bytes()), 0), format!("\"{text}\""));
+        for (special, written) in [("\"", r#"\""#), ("\u{7f}", "\u{7f}"), ("\n", r"\n"), ("é", r"\u00e9"), ("/", r"\/")]
+        {
+            for at in [0, length / 2, length] {
+                let (before, after) = text.split_at(at);
+                let given = format!("{before}{special}{after}");
+
+                assert_eq!(encode(&Mixed::text(given.as_bytes()), 0), format!("\"{before}{written}{after}\""));
+            }
+        }
+    }
 }

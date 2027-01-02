@@ -605,8 +605,8 @@ fn any_counted(values: &[Mixed]) -> bool {
     })
 }
 
-/// Gives each counted value of `values` the holder a copy of their bytes is, and says whether one of them is an array or
-/// an object.
+/// Gives each counted value of `values` the holder a copy of their bytes is, and says whether a cycle can run through
+/// one of them.
 fn hold_again(values: &[Mixed]) -> bool {
     let mut cyclic = false;
     if any_counted(values) {
@@ -616,7 +616,7 @@ fn hold_again(values: &[Mixed]) -> bool {
                 Mixed::String(text) => std::mem::forget(text.clone()),
                 Mixed::Resource(resource) => std::mem::forget(resource.clone()),
                 Mixed::Array(array) => {
-                    cyclic = true;
+                    cyclic |= can_cycle(value);
                     std::mem::forget(array.clone());
                 }
                 Mixed::Object(object) => {
@@ -624,7 +624,7 @@ fn hold_again(values: &[Mixed]) -> bool {
                     std::mem::forget(object.clone());
                 }
                 Mixed::Map(table) | Mixed::Set(table) => {
-                    cyclic = true;
+                    cyclic |= can_cycle(value);
                     std::mem::forget(table.clone());
                 }
             }
@@ -644,9 +644,26 @@ pub(crate) unsafe fn stands_over_a_table(object: NonNull<Header>) -> bool {
     matches!(unsafe { value::body_of::<Store>(object) }, Store::Table(_))
 }
 
-/// Whether a value is one a cycle can run through.
+/// Whether a value is one a cycle can run through: an object, or an array that holds one at any depth. An array changes
+/// only where it has one holder, so one inside another changes through that one, which asks this again then.
 pub(crate) fn can_cycle(value: &Mixed) -> bool {
-    matches!(value, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_))
+    match value {
+        Mixed::Object(_) => true,
+        Mixed::Array(array) => !array.0.is_green(&ARRAYS),
+        Mixed::Map(table) | Mixed::Set(table) => table.can_cycle(),
+        Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) | Mixed::String(_) | Mixed::Resource(_) => false,
+    }
+}
+
+/// Whether each key of the table is a `string`, and no value is shared with a variable.
+pub(crate) fn is_named(table: &Keyed) -> bool {
+    table.iter().all(|(key, slot)| matches!(&*key, Key::Text(_)) && slot[1] != SHARED)
+}
+
+/// [`can_cycle`] of the value a slot holds. A shared value takes another one without the slot, so a cycle can run
+/// through any.
+pub(crate) fn slot_can_cycle(slot: &Slot) -> bool {
+    slot[1] > STRING && (slot[1] == SHARED || can_cycle(&borrowed(slot)))
 }
 
 /// Visits each array and object a list holds, or the table that holds the entries.
@@ -903,6 +920,14 @@ impl Array {
         }
     }
 
+    /// The table of the entries, when each key is a `string`, and no value is shared with a variable.
+    pub(crate) fn as_named(&self) -> Option<&Keyed> {
+        match self.store() {
+            Store::Table(table) if is_named(table) => Some(table),
+            _ => None,
+        }
+    }
+
     /// Whether both are holders of one array.
     pub(crate) fn same(&self, other: &Self) -> bool {
         self.0.same(&other.0)
@@ -975,12 +1000,42 @@ impl Array {
         }
     }
 
+    /// The array whose entries the table holds.
+    fn of_table(table: Keyed) -> Self {
+        let cyclic = table.can_cycle();
+        let array = Self(Reference::new(Held { store: Store::Table(table), cursor: 0 }));
+        array.colour(cyclic);
+
+        array
+    }
+
     /// The array of entries whose keys all differ, made at its whole size.
-    pub(crate) fn distinct(entries: Vec<(Key, Mixed)>) -> Self {
-        if entries.iter().zip(0..).all(|((key, _), at)| *key == Key::Word(at)) {
-            return Self::from(entries.into_iter().map(|(_, value)| value).collect::<Vec<_>>());
+    pub(crate) fn distinct(mut entries: Vec<(Key, Mixed)>) -> Self {
+        let every = entries.len();
+
+        Self::distinct_of(entries.drain(0..every))
+    }
+
+    /// [`Array::distinct`] of entries that a buffer holds.
+    pub(crate) fn distinct_of(entries: std::vec::Drain<'_, (Key, Mixed)>) -> Self {
+        if entries.as_slice().iter().zip(0..).all(|((key, _), at)| *key == Key::Word(at)) {
+            return Self::from(entries.map(|(_, value)| value).collect::<Vec<_>>());
         }
-        Self::keyed(entries.into_iter())
+        Self::keyed(entries)
+    }
+
+    /// The value under `key`, read in place.
+    pub(crate) fn peek(&self, key: &Key) -> Option<ManuallyDrop<Mixed>> {
+        match (self.store(), key) {
+            (Store::List(values), Key::Word(word)) => {
+                let value = values.get(usize::try_from(*word).ok()?)?;
+
+                // SAFETY: the copy is never dropped, so the list stays the value's one holder.
+                Some(ManuallyDrop::new(unsafe { std::ptr::read(value) }))
+            }
+            (Store::List(_), Key::Text(_) | Key::Object(_)) => None,
+            (Store::Table(table), _) => table.find(key).map(borrowed),
+        }
     }
 
     /// The array of entries whose keys all differ and are not a list's.
@@ -988,7 +1043,7 @@ impl Array {
         let mut table = Keyed::of_mixed();
         table.fill(entries.map(|(key, value)| (key, value.into_slot())));
 
-        Self(Reference::new(Held { store: Store::Table(table), cursor: 0 }))
+        Self::of_table(table)
     }
 
     /// The entries of a list of at most 64 values whose bit of `picked` is set, under their own keys.
@@ -1006,7 +1061,7 @@ impl Array {
             (Key::Word(at as i64), values[at].clone().into_slot())
         }));
 
-        Self(Reference::new(Held { store: Store::Table(table), cursor: 0 }))
+        Self::of_table(table)
     }
 
     /// Whether an entry is under `key`, which reads no value.

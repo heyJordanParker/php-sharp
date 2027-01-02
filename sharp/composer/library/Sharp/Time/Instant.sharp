@@ -73,11 +73,11 @@ public struct Instant : string
                 "": `\`Instant.parse\` reads ISO-8601 with an offset, such as "2026-10-22T18:30:00Z", and "${text}" is not.`,
             ]));
 
-    private static Instant? read(string text)
+    internal static Instant? read(string text)
     {
         const pattern =
             "/\\A([0-9]{4}-[0-9]{2}-[0-9]{2})T([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])(?:\\.([0-9]{1,9}))?(?:Z|[+-](?:0[0-9]|1[0-8]):[0-5][0-9])\\z/";
-        if (global.preg_match(pattern, text) != 1 || Date.read(global.substr(text, 0, 10)) is not Date date) {
+        if (global.preg_match(pattern, text) != 1 || Date.startOf(text) is not Date date) {
             return null;
         }
         const seconds = Date.pairAt(text, 11) * 3600 + Date.pairAt(text, 14) * 60 + Date.pairAt(text, 17);

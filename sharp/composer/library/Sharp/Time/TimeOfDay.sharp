@@ -34,10 +34,9 @@ public struct TimeOfDay : string
     /// The hour, minute and second of a day's second.
     internal static string clockText(int second)
     {
-        const hour = Date.padded(second / 3600, 2);
-        const minute = Date.padded(second % 3600 / 60, 2);
+        const minutes = second / 60;
 
-        return `${hour}:${minute}:${Date.padded(second % 60, 2)}`;
+        return `${Date.pair(minutes / 60)}:${Date.pair(minutes % 60)}:${Date.pair(second % 60)}`;
     }
 
     public static Result<TimeOfDay, ParseError> parse(string text) =>
