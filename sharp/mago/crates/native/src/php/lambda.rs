@@ -602,7 +602,11 @@ impl Front<'_> {
         Ok((Self::written_back(body, from, ran), kind))
     }
 
-    fn value_called(&mut self, callee: &Expression<'_>, passed: Vec<mir::Expression>) -> Result<Value, Unsupported> {
+    pub(super) fn value_called(
+        &mut self,
+        callee: &Expression<'_>,
+        passed: Vec<mir::Expression>,
+    ) -> Result<Value, Unsupported> {
         if !self.script {
             (self.runs_text, self.raises) = (true, true);
         }

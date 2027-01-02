@@ -5622,6 +5622,13 @@ impl<'program> Front<'program> {
                 UnaryPrefixOperator::PreIncrement(_) | UnaryPrefixOperator::PreDecrement(_) => {
                     self.stepped(body, expression, unary.operand, true)
                 }
+                // `(void)` runs the call and gives nothing.
+                UnaryPrefixOperator::VoidCast(..) => {
+                    let value = mir::Statement::Evaluate(self.value(body, unary.operand)?.0);
+                    let none = Box::new(mir::Expression::Null(Type::Mixed));
+
+                    Ok((mir::Expression::Around(vec![value], none, Vec::new()), Type::Mixed))
+                }
                 _ if self.script => self.loose_unary(body, expression, unary),
                 UnaryPrefixOperator::Plus(_) => {
                     let (value, kind) = self.value(body, unary.operand)?;
@@ -5670,6 +5677,7 @@ impl<'program> Front<'program> {
             }
             Expression::Instantiation(new) => self.instantiation(body, expression, new),
             Expression::PartialApplication(partial) => self.callable(body, expression, partial),
+            Expression::Pipe(pipe) => self.piped(body, pipe),
             Expression::AnonymousClass(node) => self.anonymous_object(body, expression, node),
             Expression::Clone(clone) if self.script => Ok((self.cloned(body, expression, clone)?, Type::Mixed)),
             Expression::Match(found) => self.matched(body, found),

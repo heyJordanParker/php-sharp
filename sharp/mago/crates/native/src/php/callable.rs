@@ -6,6 +6,7 @@ use mago_syntax::cst::Expression;
 use mago_syntax::cst::Identifier;
 use mago_syntax::cst::PartialApplication;
 use mago_syntax::cst::PartialArgumentList;
+use mago_syntax::cst::Pipe;
 
 use super::Body;
 use super::Front;
@@ -21,6 +22,18 @@ fn takes_all(list: &PartialArgumentList<'_>) -> bool {
 }
 
 impl Front<'_> {
+    /// `input |> callable`, a call of the callable with what the left side gives, which runs first.
+    pub(super) fn piped(&mut self, body: &mut Body, pipe: &Pipe<'_>) -> Result<Value, Unsupported> {
+        let input = self.value_of(body, pipe.input, Type::Mixed)?;
+        let held = body.temporary((Type::Mixed, None));
+        let callee = self.value_of(body, pipe.callable, Type::Mixed)?;
+        let (ran, kind) = self.value_called(pipe.callable, vec![callee, mir::Expression::Local(held)])?;
+        let before = vec![mir::Statement::Set(held, input)];
+        let after = vec![mir::Statement::Set(held, mir::Expression::Null(Type::Mixed))];
+
+        Ok((mir::Expression::Around(before, Box::new(ran), after), kind))
+    }
+
     pub(super) fn callable(
         &mut self,
         body: &mut Body,

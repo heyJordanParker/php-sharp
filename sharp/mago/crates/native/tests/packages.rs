@@ -1103,6 +1103,63 @@ readonly unset
 }
 
 #[test]
+fn a_pipe_passes_its_left_side_to_the_callable() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+final class Maker
+{
+    public function __construct(private readonly string $end)
+    {
+    }
+
+    public static function twice(int $number): int
+    {
+        echo 'twice ';
+
+        return $number * 2;
+    }
+
+    private function ended(string $text): string
+    {
+        return $text . $this->end;
+    }
+
+    private function made(): callable
+    {
+        echo 'made ';
+
+        return strrev(...);
+    }
+
+    public function run(): string
+    {
+        return 65 |> self::twice(...) |> (fn (int $number) => $number + 1) |> strval(...) |> $this->made()
+            |> $this->ended(...);
+    }
+}
+final class Main
+{
+    public static function run(): int
+    {
+        echo (new Maker('!'))->run(), "\n";
+        $name = 'ucfirst';
+        echo ' two words ' |> trim(...) |> $name |> (static fn (string $text) => explode(' ', $text)) |> count(...), "\n";
+        (void) ('a b' |> ucwords(...));
+
+        return 0;
+    }
+}
+"#;
+
+    assert_eq!(
+        printed(&[("Main.php", source)])?,
+        "twice made 131!
+2\n"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn a_readonly_property_keeps_its_first_value() -> Result<(), Box<dyn std::error::Error>> {
     let source = r#"<?php
 class Shop
