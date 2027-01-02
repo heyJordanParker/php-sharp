@@ -11596,7 +11596,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 }
                 // An enum with data and a machine hold which case they are, so their own object is tested.
                 let union = self.is_of(body, test.value, &[Kind::Union]);
-                if self.is_given_as(test.value, test.pattern)? {
+                if self.is_given_as(test.value, test.pattern)? || self.asks_null(body, test.value, test.pattern)? {
                     return self.present(body, expression, test.value, test.pattern);
                 }
                 let (value, kind) = match self.raw(body, test.value)? {
@@ -12476,6 +12476,20 @@ impl<'program, 'check> Front<'program, 'check> {
         }
 
         Ok(self.written(hint, &[])?.with(&[]) == Some(Concrete::List(Box::new(Concrete::Value(Type::Text)))))
+    }
+
+    /// Whether the test asks a `List?`, `Map?` or `Set?` for null, which takes no look at what it holds.
+    fn asks_null(&self, body: &Body<'_>, value: &Expression<'_>, pattern: &Pattern<'_>) -> Result<bool, Unsupported> {
+        let inner = match pattern {
+            Pattern::Not(not) => not.pattern,
+            other => other,
+        };
+        if !matches!(inner, Pattern::Value(Expression::Literal(Literal::Null(_)))) || builtin_of(value).is_some() {
+            return Ok(false);
+        }
+        let kind = self.type_of(body, value)?;
+
+        Ok(matches!(kind, Type::List(_) | Type::Table { .. }) && self.may_be_null(body, value))
     }
 
     /// `value is T name`, for a `value` of the type `T?`: whether it holds a value, which `name` then holds.
