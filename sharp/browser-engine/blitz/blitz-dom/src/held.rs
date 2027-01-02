@@ -512,6 +512,15 @@ pub(crate) fn line_shift(node: &Node, root: &Node) -> (f32, f32) {
     (x, y)
 }
 
+impl BaseDocument {
+    /// How far `position: relative` moves the letters of a node from their place in the lines of `root`.
+    pub fn line_shift(&self, node: NodeId, root: NodeId) -> kurbo::Vec2 {
+        let (Some(node), Some(root)) = (self.get_node(node), self.get_node(root)) else { return kurbo::Vec2::ZERO };
+        let (x, y) = line_shift(node, root);
+        kurbo::Vec2::new(f64::from(x), f64::from(y))
+    }
+}
+
 /// How far the text in the place of a picture starts to the right, where the sign of a lost picture stands.
 pub(crate) fn sign_room(node: &Node) -> f32 {
     if node.lost_image_text().is_some_and(|text| !text.is_empty()) { 16.0 } else { 0.0 }

@@ -290,7 +290,8 @@ pub(crate) fn stroke_text<'a>(
 
         // Pass 3: the glyphs themselves.
         for (glyph_run, record) in glyph_runs(&line).zip(run_records.iter()) {
-            draw_glyph_run(scene, &glyph_run, record.fill_color, transform, hint);
+            let shift = doc.line_shift(glyph_run.style().brush.id, inline_root_id);
+            draw_glyph_run(scene, &glyph_run, record.fill_color, transform * Affine::translate(shift * scale), hint);
         }
 
         // Pass 4: decorations, on top of the glyphs.
