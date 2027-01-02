@@ -6377,6 +6377,19 @@ impl<'program, 'check> Front<'program, 'check> {
 
     /// What a parameter of the type takes when a call leaves out an argument of `fallback`.
     fn filled_default(&self, tables: &Tables, fallback: &Fallback, kind: Type) -> Option<mir::Expression> {
+        // A static property that computes its value, as `Duration.zero`, is written as a case is.
+        if let Fallback::Case(class, name) = fallback
+            && tables.templates.get(class).is_some_and(|template| template.kind != Kind::Enum)
+        {
+            let instance = Instance { class: class.clone(), arguments: Vec::new() };
+            let read = self.method_of(tables, &instance, name, Vec::new());
+            let read = read.filter(|read| read.is_static && read.parameters.is_empty() && read.returns == Some(kind));
+
+            return match read {
+                Some(read) => Some(mir::Expression::Call(read.id, Vec::new())),
+                None => fallback.value(kind, &tables.classes),
+            };
+        }
         let Fallback::Made(class, arguments) = fallback else {
             return fallback.value(kind, &tables.classes);
         };
