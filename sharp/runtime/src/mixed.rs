@@ -182,6 +182,7 @@ impl Mixed {
     }
 
     /// The value a slot holds, as another holder of it.
+    #[must_use]
     pub fn of_slot(slot: &Slot) -> Self {
         let [value, tag] = through(*slot);
         match tag {
