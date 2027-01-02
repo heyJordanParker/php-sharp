@@ -28,12 +28,18 @@ public struct TimeOfDay : string
 
     public static int operator <=>(TimeOfDay a, TimeOfDay b) => a.nanosecondOfDay <=> b.nanosecondOfDay;
 
-    public string toString() =>
-        TimeOfDay.clockText((this.hour * 60 + this.minute) * 60 + this.second) + Duration.fractionOf(this.nanosecond);
+    public string toString()
+    {
+        const clock = TimeOfDay.clock(this.hour, this.minute, this.second);
+
+        return this.nanosecond == 0 ? clock : clock + Duration.fractionOf(this.nanosecond);
+    }
 
     /// The hour, minute and second of a day's second.
-    internal static string clockText(int second) =>
-        global.sprintf("%02d:%02d:%02d", second / 3_600, second / 60 % 60, second % 60);
+    internal static string clockText(int second) => TimeOfDay.clock(second / 3_600, second / 60 % 60, second % 60);
+
+    private static string clock(int hour, int minute, int second) =>
+        global.sprintf("%02d:%02d:%02d", hour, minute, second);
 
     public static Result<TimeOfDay, ParseError> parse(string text) =>
         TimeOfDay.read(text) is TimeOfDay value

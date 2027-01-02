@@ -9,9 +9,68 @@ use crate::value::rank_bytes;
 /// What PHP's `mb_trim` takes off an ASCII text by default.
 const BLANK: u128 = 1 | (1 << 0x20) | (0b11111 << 9);
 
+/// 1 in each of eight bytes.
+const EACH: u64 = u64::MAX / 0xFF;
+
+/// A byte's high bit, in each of eight bytes.
+const HIGH: u64 = EACH * 0x80;
+
+/// The high bit of each of eight ASCII bytes that is at least `from`. No sum reaches the next byte.
+#[inline]
+fn at_least(bytes: u64, from: u8) -> u64 {
+    (bytes + EACH * u64::from(0x80 - from)) & HIGH
+}
+
+/// [`bytes_rank`] of eight ASCII bytes, their letters in upper case or in lower case.
+#[inline]
+fn cased_rank(bytes: u64, upper: bool) -> u64 {
+    let from = if upper { b'a' } else { b'A' };
+    let letters = at_least(bytes, from) & !at_least(bytes, from + 26);
+
+    // The bit that a letter's two cases differ by.
+    bytes ^ (letters >> 2)
+}
+
+/// [`cased`] of 16 bytes or fewer, or none where nothing changes. They are read as the first and the last ones, which may
+/// overlap and then change the same.
+#[inline]
+fn cased_short(text: &[u8], upper: bool) -> Option<Text> {
+    let length = text.len();
+    let mut changed = [0; 16];
+    if let (Some(first), Some(last)) = (text.first_chunk::<8>(), text.last_chunk::<8>()) {
+        let (first, last) = (bytes_rank(*first), bytes_rank(*last));
+        let (begins, ends) = (cased_rank(first, upper), cased_rank(last, upper));
+        if begins == first && ends == last {
+            return None;
+        }
+        changed[..8].copy_from_slice(&rank_bytes(begins));
+        changed[length - 8..length].copy_from_slice(&rank_bytes(ends));
+    } else {
+        let bytes = match (text.first_chunk::<4>(), text.last_chunk::<4>()) {
+            (Some(&[a, b, c, d]), Some(&[e, f, g, h])) => [a, b, c, d, e, f, g, h],
+            _ => [0, 1, 2, 0, 0, 0, 0, 0].map(|at: usize| text.get(at).copied().unwrap_or_default()),
+        };
+        let bytes = bytes_rank(bytes);
+        let cased = cased_rank(bytes, upper);
+        if cased == bytes {
+            return None;
+        }
+        let [begins @ .., _, _, _, _] = rank_bytes(cased);
+        changed[..4].copy_from_slice(&begins);
+        if length > 4 {
+            changed[length - 4..length].copy_from_slice(&rank_bytes(cased)[4..]);
+        }
+    }
+
+    Some(Text::copied(&changed[..length]).known_ascii())
+}
+
 /// The text in upper case or in lower case. Each byte of it is ASCII.
 #[must_use]
 pub fn cased(text: &Text, upper: bool) -> Text {
+    if text.len() <= 16 {
+        return cased_short(text, upper).unwrap_or_else(|| text.clone());
+    }
     let changes = |byte: &u8| if upper { byte.is_ascii_lowercase() } else { byte.is_ascii_uppercase() };
     // Read without an early end, so the compiler reads many bytes at a time.
     if !text.iter().fold(false, |found, byte| found | changes(byte)) {
@@ -28,13 +87,6 @@ pub fn cased(text: &Text, upper: bool) -> Text {
 /// The text with each word's first letter in upper case and its others in lower case. Each byte of it is ASCII.
 #[must_use]
 pub fn titled(text: &Text) -> Text {
-    /// A byte's high bit, in each of eight bytes.
-    const HIGH: u64 = EACH * 0x80;
-    /// 1 in each of eight bytes.
-    const EACH: u64 = u64::MAX / 0xFF;
-
-    // Whether a byte is at least `from`. Each of them is ASCII, so no sum reaches the next byte.
-    let at_least = |bytes: u64, from: u8| (bytes + EACH * u64::from(0x80 - from)) & HIGH;
     let is = |bytes: u64, one: u8| !((bytes ^ (EACH * u64::from(one))) + EACH * 0x7F) & HIGH;
     let (words, _) = text.as_chunks::<8>();
     let mut inside = false;

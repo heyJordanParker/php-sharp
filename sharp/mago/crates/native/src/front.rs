@@ -8635,7 +8635,7 @@ impl<'program, 'check> Front<'program, 'check> {
             (b"StringMembers", b"lines") => Some(("sharp_text_lines", Type::List(mir::Element::Counted))),
             (b"StringMembers", b"isCsvRecord") => Some(("sharp_csv_is_record", Type::Bool)),
             (b"ListMembers", b"toCsv") => Some(("sharp_csv_of", Type::Text)),
-            (b"TimeOfDay", b"clockText") => Some(("sharp_clock_text", Type::Text)),
+            (b"TimeOfDay", b"clock") => Some(("sharp_clock_text", Type::Text)),
             // The disk answers at once.
             (b"SystemFiles", b"answer") => Some(("sharp_files_answer", Type::Text)),
             (b"SystemFiles", b"nextLine") => Some(("sharp_next_line", Type::Text)),
