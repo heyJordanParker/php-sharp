@@ -6,7 +6,10 @@ public struct UInt8 : int
     public UInt8(int value)
     {
         if (value < 0 || value > 255) {
-            throw new ArgumentOutOfRangeException("value", "`UInt8` holds a number from 0 to 255, and the number is outside it.");
+            throw new ArgumentOutOfRangeException(
+                "value",
+                "`UInt8` holds a number from 0 to 255, and the number is outside it.",
+            );
         }
     }
 }

@@ -6,7 +6,10 @@ public struct Int32 : int
     public Int32(int value)
     {
         if (value < -2147483648 || value > 2147483647) {
-            throw new ArgumentOutOfRangeException("value", "`Int32` holds a number from -2147483648 to 2147483647, and the number is outside it.");
+            throw new ArgumentOutOfRangeException(
+                "value",
+                "`Int32` holds a number from -2147483648 to 2147483647, and the number is outside it.",
+            );
         }
     }
 }

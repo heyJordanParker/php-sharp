@@ -258,9 +258,11 @@ pub fn scan_method<'arena>(
         // the PHP function it names, spec section 23, so each is concrete without one here. `[Import]` is a PHP#
         // class-like, keyed by its exact name, spec section 24.
         MethodBody::Abstract(_) => {
-            method_metadata.is_abstract =
-                !method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Extern(_) | Modifier::ExternC(..)))
-                    && !metadata.attributes.iter().any(|attribute| attribute.name.as_bytes() == IMPORT.as_bytes());
+            method_metadata.is_abstract = !method
+                .modifiers
+                .iter()
+                .any(|modifier| matches!(modifier, Modifier::Extern(_) | Modifier::ExternC(..)))
+                && !metadata.attributes.iter().any(|attribute| attribute.name.as_bytes() == IMPORT.as_bytes());
         }
     }
 

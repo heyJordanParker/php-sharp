@@ -6,7 +6,10 @@ public struct Int16 : int
     public Int16(int value)
     {
         if (value < -32768 || value > 32767) {
-            throw new ArgumentOutOfRangeException("value", "`Int16` holds a number from -32768 to 32767, and the number is outside it.");
+            throw new ArgumentOutOfRangeException(
+                "value",
+                "`Int16` holds a number from -32768 to 32767, and the number is outside it.",
+            );
         }
     }
 }

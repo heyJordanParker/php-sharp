@@ -6,7 +6,10 @@ public struct Int8 : int
     public Int8(int value)
     {
         if (value < -128 || value > 127) {
-            throw new ArgumentOutOfRangeException("value", "`Int8` holds a number from -128 to 127, and the number is outside it.");
+            throw new ArgumentOutOfRangeException(
+                "value",
+                "`Int8` holds a number from -128 to 127, and the number is outside it.",
+            );
         }
     }
 }
