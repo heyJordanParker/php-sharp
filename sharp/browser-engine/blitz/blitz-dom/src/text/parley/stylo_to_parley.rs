@@ -449,6 +449,11 @@ pub(crate) fn vertical_align(style: &stylo::ComputedValues) -> parley::VerticalA
     parley::VerticalAlign::new(alignment, shift)
 }
 
+/// The size in which Chrome draws letters: it keeps whole hundredths of a pixel, and of these whole 64ths.
+pub(crate) fn shaped_size(size: f32) -> f32 {
+    ((size * 100.0).floor() / 100.0 * 64.0).floor() / 64.0
+}
+
 pub(crate) fn style(
     span_id: NodeId,
     style: &stylo::ComputedValues,
@@ -460,7 +465,7 @@ pub(crate) fn style(
     let font_size = font_styles.font_size.used_size.0.px();
     let line_height = match font_styles.line_height {
         stylo::LineHeight::Normal => parley::LineHeight::NORMAL,
-        stylo::LineHeight::Number(num) => parley::LineHeight::FontSizeRelative(num.0),
+        stylo::LineHeight::Number(num) => parley::LineHeight::Absolute(font_size * num.0),
         stylo::LineHeight::Length(value) => parley::LineHeight::Absolute(value.0.px()),
     };
     let vertical_align = self::vertical_align(style);
@@ -531,7 +536,7 @@ pub(crate) fn style(
     parley::TextStyle {
         // font_family: parley::FontFamily::Single(FontFamilyName::Generic(GenericFamily::SystemUi)),
         font_family: parley::FontFamily::List(Cow::Owned(families)),
-        font_size,
+        font_size: shaped_size(font_size),
         font_width,
         font_style,
         font_weight,

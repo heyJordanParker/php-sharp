@@ -161,6 +161,7 @@ class FormData {
       if (isDisabled(one) || one.closest("datalist") || (one.localName === "button" || ["submit", "image", "button", "reset"].includes(one.type)) && one !== submitter) continue;
       const name = one.getAttribute("name");
       if (isFormed(one)) { if (one._given instanceof FormData) for (const [key, value] of one._given) this.append(key, value); else if (name && one._given != null) this.append(name, one._given); continue; }
+      if (one.type === "image" && one.localName === "input") { const at = one._at ?? [0, 0]; for (const side of [0, 1]) this.append(`${name ? `${name}.` : ""}${"xy"[side]}`, String(at[side])); continue; }
       if (!name || ["fieldset", "output", "object"].includes(one.localName)) continue;
       if (one.localName === "select") { for (const option of chosen(one)) if (!option.disabled) this.append(name, option.value); continue; }
       if ((one.type === "checkbox" || one.type === "radio") && !one.checked) continue;

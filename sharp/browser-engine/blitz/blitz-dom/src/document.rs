@@ -1908,14 +1908,14 @@ impl BaseDocument {
                     if element.custom_widget_data().is_some() {
                         continue;
                     }
-                    let is_html_img = element.is_html_img();
+                    let shows_picture = element.shows_picture();
                     element.special_data = SpecialElementData::Image(Box::new(image.clone()));
 
                     // Clear layout cache
                     node.clear_layout_cache();
                     node.insert_damage(ALL_DAMAGE);
 
-                    if is_html_img {
+                    if shows_picture {
                         self.queue_ua_event(node_id, DomEventData::Load, timestamp);
                     }
                 }
@@ -1956,9 +1956,9 @@ impl BaseDocument {
                 if element.custom_widget_data().is_some() {
                     continue;
                 }
-                let is_html_img = element.is_html_img();
+                let shows_picture = element.shows_picture();
                 node.clear_image_data();
-                if is_html_img {
+                if shows_picture {
                     node.lose_image();
                     self.queue_ua_event(node_id, DomEventData::Error, timestamp);
                 }
@@ -3231,8 +3231,8 @@ impl BaseDocument {
         let rect = BoundingRect {
             x: snap_to_layout_unit(pos.x as f64 - scroll.x),
             y: snap_to_layout_unit(pos.y as f64 - scroll.y),
-            width: snap_to_layout_unit(size.width as f64),
-            height: snap_to_layout_unit(size.height as f64),
+            width: whole_layout_units(size.width as f64),
+            height: whole_layout_units(size.height as f64),
         };
         Some(self.transformed(node_id, rect))
     }
@@ -3797,6 +3797,13 @@ impl BoundingRect {
 /// otherwise end at `55.0000005` and appear to overflow their 55px container.
 fn snap_to_layout_unit(value: f64) -> f64 {
     (value * 64.0).round() / 64.0
+}
+
+/// The size of a box on the same grid. A share or a length that is no whole number of units is taken down to the next,
+/// as in Blink.
+fn whole_layout_units(size: f64) -> f64 {
+    let lost = 0.01 + size.abs() * 64.0 * f64::from(f32::EPSILON) * 2.0;
+    (size * 64.0 + lost).floor() / 64.0
 }
 
 impl Drop for BaseDocument {

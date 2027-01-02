@@ -318,7 +318,7 @@ impl Node {
     /// Whether this is an image that has no picture to show, and waits for none.
     pub(crate) fn is_lost_image(&self) -> bool {
         self.element_data().is_some_and(|element| {
-            element.is_html_img()
+            element.shows_picture()
                 && match &element.special_data {
                     SpecialElementData::Image(data) => matches!(**data, crate::node::ImageData::None),
                     _ => element.attr(local_name!("src")).is_none_or(str::is_empty) && element.attr(local_name!("srcset")).is_none(),
@@ -331,7 +331,15 @@ impl Node {
         if !self.is_lost_image() {
             return None;
         }
-        self.attr(local_name!("alt")).or_else(|| self.attr(local_name!("title")).filter(|text| !text.is_empty()))
+        let said = self.attr(local_name!("alt"));
+        if said.is_none() && self.primary_styles().is_some_and(|styles| has_size(&styles)) {
+            return None;
+        }
+        let said = said.or_else(|| self.attr(local_name!("title")).filter(|text| !text.is_empty()));
+        if said.is_none() && self.element_data().is_some_and(ElementData::is_picture_button) {
+            return Some(self.attr(local_name!("value")).unwrap_or("Submit"));
+        }
+        said
     }
 
     /// Clear this node's taffy layout cache without allocating `LayoutData`
@@ -1337,9 +1345,10 @@ impl Node {
 
         let mut flags = stylo_taffy::StyleFlags::empty();
         if let Some(el) = self.data.downcast_element() {
-            if crate::layout::replaced::is_replaced_element(&el.name.local) {
+            if el.is_replaced() {
                 let text = self.lost_image_text();
-                if text.is_none() {
+                // A block is as wide as its room also when nothing but the sign of a lost picture stands in it.
+                if text.is_none() && !(styles.clone_display() == StyloDisplay::Block && self.is_lost_image()) {
                     flags |= stylo_taffy::StyleFlags::IS_REPLACED;
                 }
                 if styles.clone_display().is_inline_flow() && self.is_lost_image() {

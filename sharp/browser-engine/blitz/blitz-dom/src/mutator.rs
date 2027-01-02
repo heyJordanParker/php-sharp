@@ -460,7 +460,7 @@ impl DocumentMutator<'_> {
 
         if (tag, attr) == tag_and_attr!("input", "checked") {
             set_input_checked_state(element, value.to_string());
-        } else if (tag, attr) == tag_and_attr!("img", "src")
+        } else if element.shows_picture() && (*attr == local_name!("src") || *attr == local_name!("type"))
             || (cfg!(feature = "svg")
                 && matches!(
                     element.name.expanded(),
@@ -469,7 +469,7 @@ impl DocumentMutator<'_> {
                 && *attr == local_name!("href"))
         {
             self.load_image(node_id);
-        } else if (tag, attr) == tag_and_attr!("img", "alt") {
+        } else if element.shows_picture() && *attr == local_name!("alt") {
             let node = &mut self.doc.nodes[node_id];
             if node.is_lost_image() {
                 node.clear_layout_cache();
@@ -613,7 +613,7 @@ impl DocumentMutator<'_> {
         } else if (tag, attr) == tag_and_attr!("iframe", "srcdoc") && node_is_in_document {
             // Fall back to loading from the `src` attribute (if any)
             self.load_iframe(node_id);
-        } else if (tag, attr) == tag_and_attr!("img", "src") && node_is_in_document {
+        } else if element.shows_picture() && *attr == local_name!("src") && node_is_in_document {
             self.doc.remove_pending_image_waiter(node_id);
             self.doc.nodes[node_id].clear_image_data();
         }
@@ -1295,6 +1295,9 @@ impl<'doc> DocumentMutator<'doc> {
                     .eager_op_queue
                     .push(SpecialOp::LoadCustomPaintSource(node_id)),
                 "button" | "fieldset" | "input" | "select" | "textarea" | "object" | "output" => {
+                    if element.is_picture_button() {
+                        self.eager_op_queue.push(SpecialOp::LoadImage(node_id));
+                    }
                     self.eager_op_queue
                         .push(SpecialOp::ProcessButtonInput(node_id));
                     self.form_nodes.insert(node_id);
@@ -1502,14 +1505,14 @@ impl<'doc> DocumentMutator<'doc> {
         let Some(element) = self.doc.nodes[target_id].element_data() else {
             return;
         };
-        let is_html_img = element.is_html_img();
+        let shows_picture = element.shows_picture();
         let raw_src = element.image_source_attr();
         let has_src = raw_src.is_some();
         let Some(src) = raw_src
             .filter(|src| !src.is_empty())
             .and_then(|src| self.doc.resolve_url(src))
         else {
-            if is_html_img {
+            if shows_picture {
                 self.doc.nodes[target_id].clear_image_data();
                 if has_src {
                     let timestamp = self.doc.frame_time();
@@ -1532,7 +1535,7 @@ impl<'doc> DocumentMutator<'doc> {
                 SpecialElementData::Image(Box::new(cached_image.clone()));
             node.clear_layout_cache();
             node.insert_damage(ALL_DAMAGE);
-            if is_html_img {
+            if shows_picture {
                 let timestamp = self.doc.frame_time();
                 self.doc.queue_ua_event(
                     target_id,

@@ -594,8 +594,19 @@ impl ElementData {
         self.element_state.set(ElementState::OPEN, is_open);
     }
 
-    pub fn is_html_img(&self) -> bool {
-        self.name.expanded() == nsname!(html:"img")
+    /// Whether this element shows the picture that its `src` names.
+    pub fn shows_picture(&self) -> bool {
+        self.name.expanded() == nsname!(html:"img") || self.is_picture_button()
+    }
+
+    /// Whether this is an `<input type=image>`, a button that is a picture.
+    pub fn is_picture_button(&self) -> bool {
+        self.name.local == local_name!("input") && self.attr(local_name!("type")).is_some_and(|kind| kind.eq_ignore_ascii_case("image"))
+    }
+
+    /// Whether this element is laid out as what it shows, in the size that has.
+    pub(crate) fn is_replaced(&self) -> bool {
+        crate::layout::replaced::is_replaced_element(&self.name.local) || self.is_picture_button()
     }
 
     pub(crate) fn image_source_attr(&self) -> Option<&str> {

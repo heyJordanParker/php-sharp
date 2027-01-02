@@ -1,0 +1,19 @@
+<!doctype html><title>Buttons that are pictures</title>
+<style>body{margin:0;font:16px/20px "Liberation Sans"}.s{width:200px;margin-bottom:3px}</style><body></body>
+<script>
+window.out=[];window.log=(...a)=>out.push(a.join(" "));
+const dot="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAAEklEQVR4nGP4z8CAFWEXJUsCAFpeH+EeQoQoAAAAAElFTkSuQmCC";
+const styles=["","width:100px;height:60px","width:100px","height:60px","display:block","display:block;width:100%;height:auto","position:absolute","float:left","max-width:100%;height:auto","padding:4px;border:1px solid"];
+const tags=['<input type=image src="/nothing.png" alt="two words">','<input type=image src="/nothing.png" value="go">','<input type=image src="/nothing.png">',`<input type=image src="${dot}" alt="two words">`,`<input type=IMAGE src="${dot}" width=40>`,`<input type=image src="${dot}" width=40 height=30>`,'<img src="/nothing.png">','<img src="/nothing.png" class=b>'];
+const all=[];for(const t of tags)for(const s of styles){if(t.startsWith("<img")&&!/block|abs|float/.test(s))continue;const d=document.createElement("div");d.className="s";d.innerHTML="x"+t+"y";d.children[0].style.cssText=s;document.body.append(d);all.push([t,s,d])}
+const say=(t,s,d)=>{const i=d.children[0];const r=i.getBoundingClientRect(),o=d.getBoundingClientRect(),n=x=>Math.round(x*10)/10;log(t.replace(dot,"dot"),"{"+s+"}",n(r.x),n(r.y-o.y),n(r.width),n(r.height),i.offsetWidth,i.offsetHeight,i.width,i.height,n(o.height),getComputedStyle(i).display)};
+const form=document.createElement("form");form.innerHTML=`<input type=image name=at src="/nothing.png" alt="Send it" style="width:100px;height:60px">`;
+form.onsubmit=(event)=>{event.preventDefault();log("sent",[...new FormData(form,event.submitter)].map((pair)=>pair.join("=")).join())};
+onload=async()=>{
+  for(const one of all)say(...one);
+  const d=document.createElement("div");d.className="s";d.innerHTML="<input>";document.body.append(d);const one=d.firstChild;
+  one.onload=()=>log("load");one.onerror=()=>log("error");const wait=()=>new Promise((done)=>{const both=()=>{done()};one.addEventListener("load",both,{once:true});one.addEventListener("error",both,{once:true})});
+  one.type="image";one.src=dot;await wait();say("type then src","",d);one.src="/nothing.png";await wait();say("lost","",d);one.src=dot;await wait();say("came","",d);one.onload=null;one.type="text";say("text","",d);
+  document.body.append(form);form.firstChild.click();form.requestSubmit(form.firstChild);form.firstChild.name="";form.requestSubmit(form.firstChild);form.requestSubmit();form.firstChild.name="at";log("ready")};
+</script>
+<script type="application/steps">[["click","form input"]]</script>

@@ -1161,6 +1161,9 @@ impl LayoutPassState<'_> {
             height
         };
 
+        // The sign of a lost picture is as high as it is wide.
+        let height = height.max(sign_room);
+
         // Note: `width` and `height` are content-box measurements of the inline content.
         // `known_dimensions` must not be substituted in here: those are border-box sizes, and
         // using them for the scrollable overflow rect (which adds padding below) would

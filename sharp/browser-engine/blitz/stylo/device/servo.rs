@@ -148,8 +148,17 @@ impl Device {
         _element: Option<()>,
     ) -> NonNegativeLength {
         (match font.line_height {
-            // TODO: compute `normal` from the font metrics
-            LineHeight::Normal => CSSPixelLength::new(0.),
+            LineHeight::Normal => {
+                self.extra
+                    .font_metrics_provider
+                    .query_font_metrics(
+                        false,
+                        font,
+                        font.font_size.computed_size(),
+                        QueryFontMetricsFlags::empty(),
+                    )
+                    .line
+            },
             LineHeight::Number(number) => font.font_size.computed_size() * number.0,
             LineHeight::Length(length) => length.0,
         })

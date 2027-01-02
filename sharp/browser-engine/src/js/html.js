@@ -171,7 +171,7 @@ define("HTMLSlotElement", (prototype) => { handlers(prototype, ["slotchange"]); 
 // ---- Images and media, which load but never play
 
 const isShown = (element) => element._isIn && element.getClientRects().length > 0;
-const shownSize = (element, side) => isShown(element) ? Math.round(native.contentBox(element._i)[side]) : parseInt(element.getAttribute(side === 2 ? "width" : "height"), 10) || 0;
+const shownSize = (element, side, whole = Math.round) => isShown(element) ? whole(native.contentBox(element._i)[side]) : parseInt(element.getAttribute(side === 2 ? "width" : "height"), 10) || 0;
 define("HTMLImageElement", () => ({
   get complete() { return !this.getAttribute("src") || native.image(this._i) !== null || !!this._failed; },
   get naturalWidth() { return native.image(this._i)?.[0] ?? 0; },
@@ -266,9 +266,9 @@ const editing = {
 
 define("HTMLInputElement", () => editing);
 define("HTMLInputElement", () => ({
-  get width() { return this.type === "image" ? shownSize(this, 2) : 0; },
+  get width() { return this.type === "image" ? shownSize(this, 2, Math.floor) : 0; },
   set width(value) { this.setAttribute("width", value); },
-  get height() { return this.type === "image" ? shownSize(this, 3) : 0; },
+  get height() { return this.type === "image" ? shownSize(this, 3, Math.floor) : 0; },
   set height(value) { this.setAttribute("height", value); },
   get type() { const type = (this.getAttribute("type") ?? "text").toLowerCase(); return KINDS.has(type) ? type : "text"; },
   set type(value) { this.setAttribute("type", value); },
@@ -720,7 +720,7 @@ function activate(path) {
           dispatch(element, trusted("Event", "change", { bubbles: true }));
         };
       }
-      if (type === "submit" || type === "image") return unless(() => element.form && send(element.form, element, element.form.noValidate || element.hasAttribute("formnovalidate")));
+      if (type === "submit" || type === "image") return unless((event) => (element._at = event.detail ? [Math.trunc(event.offsetX), Math.trunc(event.offsetY)] : undefined, element.form) && send(element.form, element, element.form.noValidate || element.hasAttribute("formnovalidate")));
       if (type === "reset") return unless(() => element.form?.reset());
       return null;
     }

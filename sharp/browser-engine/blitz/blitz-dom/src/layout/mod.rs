@@ -54,7 +54,7 @@ pub(crate) mod writing_mode;
 
 use self::multicol::{LayoutMulticolContainer, MulticolContainerStyle, compute_multicol_layout};
 use self::replaced::{
-    IntrinsicSizes, ReplacedContext, compute_replaced_layout, is_replaced_element,
+    IntrinsicSizes, ReplacedContext, compute_replaced_layout,
 };
 use self::table::TableTreeWrapper;
 
@@ -365,7 +365,7 @@ impl LayoutPassState<'_> {
                 // })
             }
             NodeData::Element(element_data) | NodeData::AnonymousBlock(element_data) => {
-                if !is_lost && is_replaced_element(&element_data.name.local) {
+                if !is_lost && element_data.is_replaced() {
                     // Width/height attributes are presentational hints mapped to the CSS
                     // width/height properties by
                     // `synthesize_presentational_hints_for_legacy_attributes`, so they
@@ -913,7 +913,7 @@ impl taffy::LayoutFlexboxContainer for LayoutPassState<'_> {
     fn get_flexbox_child_style(&self, child_node_id: NodeId) -> Self::FlexboxItemStyle<'_> {
         let node = self.node_from_id(child_node_id);
         let mut style = self.child_layout_style(node);
-        if self.squeezes_images && replaced::has_share(&style.style) && node.element_data().is_some_and(|element| replaced::is_replaced_element(&element.name.local)) {
+        if self.squeezes_images && replaced::has_share(&style.style) && node.element_data().is_some_and(|element| element.is_replaced()) {
             style.limits.1 = Some(0.0);
         }
         style

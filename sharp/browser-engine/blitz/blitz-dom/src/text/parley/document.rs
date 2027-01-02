@@ -143,7 +143,7 @@ impl FontMetricsProvider for BlitzFontMetricsProvider {
             let char_map = Charmap::new(&font_ref);
             let glyph_id = char_map.map(ch)?;
             let advance = glyph_metrics.advance_width(glyph_id)?;
-            Some(advance * (font_size / upem as f32))
+            Some(advance * (super::stylo_to_parley::shaped_size(font_size) / upem as f32))
         }
 
         fn metrics_of(
@@ -151,7 +151,7 @@ impl FontMetricsProvider for BlitzFontMetricsProvider {
             ch: char,
             font_size: Size,
             variations: &[FontVariation],
-        ) -> Option<(f32, Option<f32>, Option<f32>)> {
+        ) -> Option<(f32, f32, Option<f32>, Option<f32>)> {
             let font = find_font_for(query, ch)?;
             let font_ref = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
             let location = font_ref.axes().location(
@@ -161,17 +161,19 @@ impl FontMetricsProvider for BlitzFontMetricsProvider {
             );
             let location_ref = LocationRef::from(&location);
             let metrics = Metrics::new(&font_ref, font_size, location_ref);
-            Some((metrics.ascent, metrics.x_height, metrics.cap_height))
+            let line = metrics.ascent.round() + (-metrics.descent).round() + metrics.leading.round();
+            Some((metrics.ascent, line, metrics.x_height, metrics.cap_height))
         }
 
         let zero_advance = advance_of(&mut query, '0', font_size.px(), &variations);
         let ic_advance = advance_of(&mut query, '\u{6C34}', font_size.px(), &variations);
-        let (ascent, x_height, cap_height) =
+        let (ascent, line, x_height, cap_height) =
             metrics_of(&mut query, ' ', Size::new(font_size.px()), &variations)
-                .unwrap_or((0.0, None, None));
+                .unwrap_or((0.0, 0.0, None, None));
 
         FontMetrics {
             ascent: CSSPixelLength::new(ascent),
+            line: CSSPixelLength::new(line),
             x_height: x_height.filter(|xh| *xh != 0.0).map(CSSPixelLength::new),
             cap_height: cap_height.map(CSSPixelLength::new),
             zero_advance_measure: zero_advance.map(CSSPixelLength::new),

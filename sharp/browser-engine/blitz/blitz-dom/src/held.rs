@@ -857,7 +857,7 @@ impl BaseDocument {
         let mut fonts = self.font_ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut builder = self.layout_ctx.ranged_builder(&mut fonts, text, 1.0, false);
         builder.push_default(parley::FontFamily::from(families));
-        builder.push_default(parley::StyleProperty::FontSize(size));
+        builder.push_default(parley::StyleProperty::FontSize(crate::text::parley::stylo_to_parley::shaped_size(size)));
         builder.push_default(parley::FontWeight::new(weight));
         builder.push_default(parley::StyleProperty::LetterSpacing(spacing));
         if is_italic {

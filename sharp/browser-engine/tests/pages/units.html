@@ -1,0 +1,7 @@
+<!doctype html><title>Lengths of every unit, in whole 64ths of a pixel</title>
+<style>body{margin:0}.c{container-type:size;width:333px;height:77px}</style><body><div id=a></div><div class=c><div id=b></div></div></body>
+<script>
+window.out=[];window.log=(...a)=>out.push(a.join(" "));
+for(const e of [a,b])for(const v of ["33.3vw","2.345vw","7.77vh","1.234vmin","50vmax","33.3dvh","33.333%","calc(33.3vw - 3px)","33.3cqw","7.77cqh","1.234cqmin","50cqmax","33.3cqi","10.11in","3.33cm","7mm","5Q","11.5pt","2.3pc","1.234ex","3.3ch","2.222lh"]){e.style.width="";e.style.width=v;const r=e.getBoundingClientRect();log(v,getComputedStyle(e).width,r.width);e.style.letterSpacing=v;log(getComputedStyle(e).letterSpacing)}
+</script>
+

@@ -403,10 +403,14 @@ pub fn mark(page: &mut Page, id: NodeId) {
             page.awaited.push(id);
             return;
         }
+        "input" if element.is_picture_button() => {
+            page.awaited.push(id);
+            return;
+        }
         "textarea" => true,
         "input" => !matches!(
             value("type"),
-            Some("checkbox" | "radio" | "button" | "submit" | "reset" | "hidden" | "file" | "image" | "range" | "color")
+            Some("checkbox" | "radio" | "button" | "submit" | "reset" | "hidden" | "file" | "range" | "color")
         ),
         _ => false,
     };
@@ -521,6 +525,10 @@ fn holds(root: NodeId) -> i32 {
         match element.name.local {
             local_name!("script") => found |= SCRIPT,
             local_name!("img") | local_name!("link") | local_name!("style") | local_name!("iframe") => {
+                found |= LOADS;
+                mark(page, id);
+            }
+            local_name!("input") if element.is_picture_button() => {
                 found |= LOADS;
                 mark(page, id);
             }
@@ -1375,8 +1383,8 @@ fn loaded(scope: Scope, _: Args, mut give: Give) {
                 told.push(event(scope, id, "Event", "frame", &[]));
                 continue;
             }
-            "img" if value("src").is_none_or(str::is_empty) => continue,
-            "img" => page.document.picture_size(id).is_some(),
+            "img" | "input" if value("src").is_none_or(str::is_empty) => continue,
+            "img" | "input" => page.document.picture_size(id).is_some(),
             "style" => true,
             _ if value("href").is_none_or(str::is_empty) => continue,
             _ => match value("rel").unwrap_or_default().to_ascii_lowercase().as_str() {

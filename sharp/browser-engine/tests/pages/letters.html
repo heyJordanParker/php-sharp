@@ -1,0 +1,12 @@
+<!doctype html><title>Letters of sizes that are no whole number</title><body><p id=p>x<b id=b>y</b></p></body>
+<script>
+window.out=[];window.log=(...a)=>out.push(a.join(" "));
+// What Chrome draws a letter m in, in 64ths of a pixel.
+const c=document.createElement("canvas").getContext("2d"),k=(w)=>Math.round(w/8/1706*2048*64);
+const s=document.createElement("span");document.body.append(s);s.textContent="m".repeat(800);s.style.whiteSpace="nowrap";
+for(const z of [...Array.from({length:120},(_,i)=>10+i*0.17),13.3333,13.34375,13.3125,15.96875,16.05,10.15]){const t=String(Math.round(z*100000)/100000);c.font=t+"px Liberation Sans";s.style.font=t+"px Liberation Sans";log(t,k(c.measureText("mmmmmmmm").width),k(s.getBoundingClientRect().width/100),getComputedStyle(s).fontSize)}
+for(const t of ["Submit","Save","Cancel","Add to cart"]){const b=document.createElement("button");b.textContent=t;document.body.append(b);log(t,b.getBoundingClientRect().width,b.offsetWidth)}
+for(const z of ["13.34375px","13.3333px","1e30px","calc(infinity*1px)","12345px","10000px","0.05px","0.1px","2.345vw","0.8333em","calc(1rem + .37vw)","clamp(1rem, 2.5vw, 3rem)","smaller","larger","1.17em","0"]){p.style.fontSize=z;b.style.fontSize="0.9em";log(z,getComputedStyle(p).fontSize,getComputedStyle(b).fontSize,b.style.width)}
+for(const k of ["xx-small","x-small","small","medium","large","x-large","xx-large","xxx-large"]){p.style.fontSize=k;log(k,getComputedStyle(p).fontSize)}
+</script>
+
