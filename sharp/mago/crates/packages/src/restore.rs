@@ -338,10 +338,7 @@ impl Project<'_> {
         }
         let locks: [Lock; PLATFORMS.len()] = std::array::from_fn(|at| locks[at].clone());
 
-        // The packages' solve leaves the servers as they are pinned.
-        let (servers, archives) = before.map(|lock| (lock.servers.clone(), lock.archives.clone())).unwrap_or_default();
-
-        Ok(Lock { servers, archives, ..Lock::split(locks) })
+        Ok(Lock::split(locks))
     }
 
     /// Picks the versions, keeping each of `before` that still fits, then each of `preferred`, and fetches the ones
@@ -522,9 +519,7 @@ pub fn restore_workspace(
     let locks: Vec<Lock> = locks.into_iter().flatten().collect();
     let by_path: BTreeMap<String, Lock> =
         members.iter().map(|member| member.path.clone()).zip(locks.iter().cloned()).collect();
-    let (servers, archives) =
-        whole.as_ref().map(|whole| (whole.servers.clone(), whole.archives.clone())).unwrap_or_default();
-    let new = Lock { servers, archives, ..Lock::joined(&by_path) };
+    let new = Lock::joined(&by_path);
     let locked = if mode == Mode::Update && (whole.as_ref() != Some(&new) || !joined.is_empty()) {
         let text = new.text().map_err(RestoreError::Lock)?;
         fs::write(&path, text).map_err(|cause| RestoreError::File { path, cause })?;

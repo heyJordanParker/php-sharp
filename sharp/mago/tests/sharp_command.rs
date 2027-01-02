@@ -1,7 +1,5 @@
 //! Runs `sharp`, the command that replaces `mago`, on a project that mixes PHP# and PHP files.
 
-use std::fs::Permissions;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::process::Output;
@@ -284,6 +282,7 @@ fn new_web_writes_the_web_project_in_the_one_shape() {
     assert_eq!(
         files_under(&shop),
         [
+            ".env.example",
             ".gitignore",
             "app/Commands.sharp",
             "app/Home/HomePage.sharphtml",
@@ -585,39 +584,16 @@ fn pinned(requires: &str) -> tempfile::TempDir {
 }
 
 #[test]
-fn a_project_that_requires_a_range_without_this_release_is_refused() {
-    let directory = pinned("^9.0");
+fn a_project_that_requires_another_release_is_refused() {
+    let directory = pinned("0.0.1");
 
     let output = run(directory.path(), "build", &[]);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     let release = env!("MAGO_RELEASE");
-    let refusal = format!("error: this project pins PHP# ^9.0, and this sharp is {release}. Install sharp ^9.0.");
+    let refusal = format!("error: this project pins PHP# 0.0.1, and this sharp is {release}. Install sharp 0.0.1.");
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains(&refusal), "{stderr}");
-}
-
-#[test]
-fn a_project_that_pins_another_release_runs_it() {
-    let directory = pinned("0.0.1");
-    let cache = tempfile::tempdir().unwrap();
-    let programs = cache.path().join("mago/releases/0.0.1/bin");
-    std::fs::create_dir_all(&programs).unwrap();
-    std::fs::write(programs.join("sharp"), "#!/bin/sh\necho \"0.0.1 ran $*\"\n").unwrap();
-    std::fs::write(cache.path().join("mago/releases/0.0.1.installed"), "").unwrap();
-    std::fs::set_permissions(programs.join("sharp"), Permissions::from_mode(0o755)).unwrap();
-
-    let output = process::output(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "build"])
-            .env("XDG_CACHE_HOME", cache.path())
-            .current_dir(directory.path()),
-    )
-    .unwrap();
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stderr}");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "0.0.1 ran --no-version-check build\n", "{stderr}");
 }
 
 #[test]

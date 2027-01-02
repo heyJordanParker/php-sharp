@@ -4,10 +4,8 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-use clap::ColorChoice;
 use clap::Parser;
 
-use mago_database::project;
 use mago_extension_api::ForegroundProcess;
 
 use crate::commands::changes::Changes;
@@ -19,7 +17,7 @@ use crate::error::Error;
 #[derive(Parser, Debug)]
 #[command(name = "watch", about = "Run the project and restart it when a file changes")]
 pub struct WatchCommand {
-    /// The URL a web app listens on, as `http://127.0.0.1:3000`.
+    /// The URL a web app listens on, as `http://127.0.0.1:8080`.
     #[arg(long, value_name = "URL")]
     pub urls: Option<String>,
 
@@ -32,8 +30,7 @@ pub struct WatchCommand {
 impl WatchCommand {
     pub fn execute(self, configuration: Configuration) -> Result<ExitCode, Error> {
         let root = configuration.source.workspace.clone();
-        let listen = configuration.server.listen.as_deref();
-        let mut app = match App::resolve(&root, &self.arguments, self.urls.as_deref(), listen, true) {
+        let app = match App::resolve(&root, &self.arguments, self.urls.as_deref(), true) {
             Ok(app) => app,
             Err(message) => {
                 eprintln!("{message}");
@@ -48,33 +45,21 @@ impl WatchCommand {
             .chain([OsString::from("build")])
             .collect();
         let mut changes = Changes::of(&configuration, |_| {}, build, &["public"])?;
-        let mut running: Vec<ForegroundProcess> = Vec::new();
+        let mut running: Option<ForegroundProcess> = None;
         loop {
-            if !changes.build()? {
-                eprintln!("error: the build failed. The app keeps running until the next save.");
-            } else if let Err(message) = changes.writing(project::LOCK, || app.supply_servers()) {
-                eprintln!("{message}");
-            } else if app.check_settings().is_ok()
-                && app.prepare_database(&configuration, ColorChoice::Auto).is_ok()
-                && app.run_tasks_before().is_ok()
-            {
-                match app.commands() {
-                    Ok(commands) => {
-                        // Dropping the last app stops it, so the next one can listen where it did.
-                        running.clear();
-                        for mut command in commands {
-                            match ForegroundProcess::spawn(&mut command) {
-                                Ok(process) => running.push(process),
-                                Err(error) => {
-                                    eprintln!("error: sharp can't start the app: {error}.");
+            if changes.build()? {
+                // Dropping the last app stops it, so the next one can listen where it did.
+                drop(running.take());
+                running = match ForegroundProcess::spawn(&mut app.command()) {
+                    Ok(app) => Some(app),
+                    Err(error) => {
+                        eprintln!("error: sharp can't start the app: {error}.");
 
-                                    return Ok(ExitCode::FAILURE);
-                                }
-                            }
-                        }
+                        return Ok(ExitCode::FAILURE);
                     }
-                    Err(message) => eprintln!("{message}"),
-                }
+                };
+            } else {
+                eprintln!("error: the build failed. The app keeps running until the next save.");
             }
             changes.follow_the_last_build();
             let changed = changes.wait()?;

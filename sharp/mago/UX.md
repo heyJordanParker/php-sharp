@@ -101,39 +101,7 @@ Sees: the error the build would give, with its file and line, then "No file chan
 Goes to: stays.
 
 ## Run a project
-Sees: `sharp run` prints the build's INFO lines, then the program's output. A web project prints "Now listening on: http://127.0.0.1:3000", or the next free port when 3000 is taken, and "Now listening on: http://127.0.0.1:8391" for `--urls http://127.0.0.1:8391`. With `--no-build` it prints no build lines.
-Goes to: the program, until it ends.
-
-## Run a project that needs a database
-Sees: `sharp run` prints "Installed postgresql 19.0." the first time a computer takes that version, then "Applied M20261226100000_CreateVisits." for each pending migration, then the program's output, and writes `sharp.lock`. `sharp watch` does the same. An extension conda-forge has no program for prints an error naming it, exits 1 and starts nothing. A database that can't start fails the query with "cannot connect", and `.data/session.log` says why. As root, a project in a folder the user nobody can't enter prints an error naming it, exits 1 and starts nothing.
-Goes to: the program, until it ends.
-
-## Run a project that uses SQLite
-Sees: `sharp run` prints "Applied M20261226100000_CreateVisits." for each pending migration, then the program's output. The rows are in `.data/database_path.sqlite`, named after the variable, and are there at the next run. `sharp watch` does the same.
-Goes to: the program, until it ends.
-
-## Run a project that needs MySQL
-Sees: `sharp run` prints "Installed mysql-server 9.7.4." the first time a computer takes that version, then each applied migration and the program's output, and writes `sharp.lock`. `sharp watch` does the same.
-Goes to: the program, until it ends.
-
-## Run a project that needs Redis
-Sees: `sharp run` prints "Installed redis-server 8.2.1." the first time a computer takes that version, then the program's output, and writes `sharp.lock`. The keys are there at the next run. `sharp watch` does the same.
-Goes to: the program, until it ends.
-
-## Run a project that lists a service
-Sees: `sharp run` prints "Installed redis-server 8.2.1." for each program of `[conda-dependencies]` a computer takes for the first time, and "Installed mercure." for an archive it downloads, runs the tasks the service depends on, then the program. The service starts when something first connects to it, and writes to `.data/services/<name>/log`. A service that ends before it listens fails that connection, and `.data/session.log` names its log.
-Goes to: the program, until it ends.
-
-## Run a project with workers
-Sees: `sharp run` runs each task of `[workspace] depends-on`, as "css: bun run css" or "css: up to date", then the app, with each worker's output among its own. `sharp watch` starts the app and its workers again after each build. A task that fails stops the run.
-Goes to: the app, until it ends, which ends its workers.
-
-## Run a project with a setting missing or wrong
-Sees: a required setting nobody gave prints "note: STRIPE_KEY has no value. app/Module.sharp:14 requires it. Write it in .env.", and the program starts. A value that doesn't fit its type prints "error: WORKERS in .env is no int. app/Module.sharp:15 needs one.", exits 1 and starts nothing, and the value is never printed. With `SHARP_ENV=Production`, and in a published image, a missing setting is an error too.
-Goes to: the program, or the shell after an error.
-
-## Run a fresh clone
-Sees: `sharp run` prints "Installed sharp 0.24.227." when the project pins a release this computer lacks, then "Installed 12 packages." for the packages it lacks, then what it prints for any project. `sharp build` installs those two and nothing else. A release that can't be downloaded, or whose SHA-256 differs, prints why, exits 1 and runs nothing.
+Sees: `sharp run` prints the build's INFO lines, then the program's output. A web project prints "Now listening on: http://127.0.0.1:8391" for `--urls http://127.0.0.1:8391`. With `--no-build` it prints no build lines.
 Goes to: the program, until it ends.
 
 ## Run a lone file
@@ -160,10 +128,6 @@ Goes to: the shell.
 
 ## Run the tests
 Sees: the last line alone when every test passes, as "✔ 3 tests passed. Skipped 9,998 tests this edit can't reach.", then the table, and exit 0. When the edit reaches none it prints "No test to run. Skipped 10,001 tests this edit can't reach.", and exits 0. A failed test prints a block as it fails, with its class, file, line, both values and what it printed, exits 1, and runs again on the next `sharp test`. After 20 failed tests the run stops. The last line counts the failed, the passed and the tests that didn't run. The block's header says the test's work and waits, as "(20 ms of work, 5.1 s waiting)". The run ends with a table on standard error of `all cores`, `slowest core`, `waits` and `time`, on 8 cores, with a line for `check` and one for `tests`. What a PostgreSQL or MySQL server did counts as the test's work. Where the login may not read it, a line before the table says `by the clock: …` and names what ends it.
-Goes to: the shell.
-
-## Run the tests of an app with a database
-Sees: `sharp test` prints "Applied M20261226100000_CreateVisits." for each migration the first time, and after a migration or `Seeding` changed, then the lines of any run. No address of `.env` reaches a test, and `sharp run` finds its rows as it left them.
 Goes to: the shell.
 
 ## Have an endless test stopped
@@ -193,14 +157,6 @@ Goes to: the new migration file.
 ## Update the database
 Sees: `sharp database update` prints "Applied M20261222000557_AddUsers." for each pending migration, and exits 0. A project that binds no `Migrations` prints an error naming the line to bind, and exits 1.
 Goes to: the shell, with the database holding the migrations.
-
-## Look into the database
-Sees: `sharp database shell` opens psql, mysql or sqlite3 on the database, installing it the first time. `sharp database conn-uri` prints one line, as "postgresql://sharp:…@127.0.0.1:41233/postgres", which holds while the folder's session runs. With several databases and no name, or a name that reaches none, each prints the names and exits 1.
-Goes to: the database's shell until it ends, or the shell.
-
-## Upgrade the database
-Sees: `sharp database upgrade` prints "Moved postgresql from 17.12 to 19.0.", installs it, and "Moved the rows from PostgreSQL 17. The old folder is .data/postgresql-17.". With nothing newer it prints "Every server is at its newest version.". `sharp update` moves servers within their major version, and prints "postgresql 19.0 is out. Run `sharp database upgrade`." when a newer major one is there. `sharp run` on rows an older major version wrote says to run it, and exits 1.
-Goes to: the shell.
 
 ## List the files
 Sees: `sharp debug list-files` prints one path per line, and exits 0.

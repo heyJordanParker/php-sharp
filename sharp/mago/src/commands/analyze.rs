@@ -552,7 +552,6 @@ impl AnalyzeCommand {
         }
         if self.hashes_tests && exit_code == ExitCode::SUCCESS {
             outcome.carries.tests = Some(tests);
-            outcome.carries.migrated = walked.migrated;
         }
         server.leak();
         let drop_server_duration = drop_server_start.map(|s| s.elapsed());

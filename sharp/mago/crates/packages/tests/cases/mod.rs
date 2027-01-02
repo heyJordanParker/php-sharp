@@ -5,7 +5,6 @@ mod platforms;
 mod registry;
 mod restore;
 mod serve;
-mod servers;
 mod solve;
 mod sources;
 mod vendor;

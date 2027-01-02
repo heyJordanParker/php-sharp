@@ -228,8 +228,6 @@ enum Sent {
 
 /// Where and how one `sharp test` runs its tests.
 pub(crate) struct TestRun<'run> {
-    /// The variables the tests run with, beside the shell's.
-    pub(crate) environment: &'run [(String, String)],
     pub(crate) install: &'run Install,
     pub(crate) root: &'run Path,
     pub(crate) threads: usize,
@@ -381,7 +379,6 @@ impl Run<'_> {
         let mut command = self.run.install.program();
         command
             .current_dir(self.run.root)
-            .envs(self.run.environment.iter().map(|(name, value)| (name, value)))
             .env(TEST_LIST, &self.list)
             .env(TEST_FROM, self.workers[share].from.to_string())
             .env(TEST_LIMIT, self.run.limit.as_nanos().to_string())

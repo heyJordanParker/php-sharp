@@ -137,7 +137,6 @@ use crate::commands::extension_list;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::packages;
 use crate::commands::project_shape;
-use crate::commands::settings;
 use crate::commands::task;
 use crate::commands::test_store;
 use crate::config::Configuration;
@@ -178,15 +177,6 @@ pub(crate) const CLASSES: &str = "classes.php";
 /// The script in the `.sharp` folder that declares each global function an `[Export("name")]` method gives, spec
 /// section 23, which the PHP# package's `autoload.php` requires as it loads.
 pub(crate) const EXPORTS: &str = "exports.php";
-
-/// The check in the `.sharp` folder of each setting the code reads by a name it writes, which `sharp run` runs before
-/// the app, as [`settings::check_source`] writes it. A project that reads none has no such file.
-pub(crate) const SETTINGS: &str = "settings.php";
-
-/// The list in the `.sharp` folder of each setting whose text reaches a server's address, as JSON of its name and the
-/// server, which `sharp run` supplies one for when nobody gave the setting. A project that reaches none has no such
-/// file.
-pub(crate) const SERVERS: &str = "servers.json";
 
 /// The record of everything the last compile read and wrote, in the `.sharp` folder and in the hosts' folder, which the
 /// next compile checks before any analysis: when every input and output is as it was, the compile has nothing to do. A
@@ -3518,18 +3508,6 @@ fn compiled_unless_overtaken(
                 }
                 written.insert(path);
             }
-            let of_settings =
-                [(SETTINGS, settings_check(&server, &accepted)?), (SERVERS, server_list(&server, &accepted)?)];
-            for (name, bytes) in of_settings {
-                let Some(bytes) = bytes else { continue };
-                let path = compiled_folder.join(name);
-                let hash = unit::source_hash(&bytes);
-                write_unless_held(&path, &bytes, hash, recorded_hash(&root, &outputs, &path, &verdicts))?;
-                if let Some(record) = record.as_mut() {
-                    record.output(&path, hash);
-                }
-                written.insert(path);
-            }
             let kept: BTreeSet<PathBuf> = written
                 .iter()
                 .cloned()
@@ -4933,59 +4911,6 @@ fn listener_inputs(
 /// `accepted`, or one of the standard library, which PHP# compiled at its release.
 fn in_listener_table(accepted: &HashSet<FileId>, database: &Database<'_>, file_id: &FileId) -> bool {
     accepted.contains(file_id) || database.get_ref(file_id).is_ok_and(|file| file.is_standard_library)
-}
-
-/// The [`SERVERS`] list of the accepted files of the last analysis, none when none of them reaches a server.
-fn server_list(server: &Server, accepted: &HashSet<FileId>) -> Result<Option<Vec<u8>>, Error> {
-    let text = |word: &Word| String::from_utf8_lossy(word.as_bytes()).into_owned();
-    let mut servers: BTreeMap<String, settings::Reached> = BTreeMap::new();
-    for (file_id, setting) in server.settings() {
-        let Some(reached) = setting.server.filter(|_| accepted.contains(&file_id)) else {
-            continue;
-        };
-        let held = servers.entry(text(&setting.name)).or_insert_with(|| settings::Reached {
-            server: reached,
-            users: BTreeSet::new(),
-            passwords: BTreeSet::new(),
-        });
-        held.users.extend(setting.users.iter().map(text));
-        held.passwords.extend(setting.passwords.iter().map(text));
-    }
-    if servers.is_empty() {
-        return Ok(None);
-    }
-
-    Ok(Some(serde_json::to_vec(&servers)?))
-}
-
-/// The settings check of the accepted files of the last analysis, none when none of them reads a setting.
-fn settings_check(server: &Server, accepted: &HashSet<FileId>) -> Result<Option<Vec<u8>>, DatabaseError> {
-    let database = server.database();
-    let mut read = Vec::new();
-    for (file_id, setting) in server.settings() {
-        if !accepted.contains(&file_id) {
-            continue;
-        }
-        let file = database.get_ref(&file_id)?;
-        let line = file.line_number(setting.span.start.offset) + 1;
-        read.push((
-            String::from_utf8_lossy(setting.name.as_bytes()).into_owned(),
-            String::from_utf8_lossy(setting.r#type.as_bytes()).into_owned(),
-            format!("{}:{line}", String::from_utf8_lossy(&file.name)),
-            setting.required,
-        ));
-    }
-    if read.is_empty() {
-        return Ok(None);
-    }
-    let settings = read.iter().map(|(name, r#type, place, required)| settings::Setting {
-        name,
-        r#type,
-        place: place.clone(),
-        required: *required,
-    });
-
-    Ok(Some(settings::check_source(settings).into_bytes()))
 }
 
 /// The registry, one JSON object the engine decodes once per process. Its `inputs` are the files whose change makes the

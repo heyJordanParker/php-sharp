@@ -24,7 +24,6 @@ use crate::driver::Pooled;
 use crate::driver::StopsStatement;
 use crate::driver::field;
 use crate::driver::line;
-use crate::driver::owner_mark;
 use crate::driver::serialized_float;
 use crate::driver::serialized_string;
 use crate::driver::settings;
@@ -227,26 +226,11 @@ async fn connect(mut rest: &[u8]) -> Result<Connection, Failure> {
     let dsn = String::from_utf8_lossy(field(&mut rest)?).into_owned();
     let user = String::from_utf8_lossy(field(&mut rest)?).into_owned();
     let password = String::from_utf8_lossy(field(&mut rest)?).into_owned();
-    let mut settings = settings(&dsn);
-    let owner = owner_mark(&mut settings)?;
-    // The code's own user and password, and else those of the address, as the one `sharp run` supplies holds them.
-    let login = |given: String, name: &str| {
-        let written = settings
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.clone());
-
-        if owner || given.is_empty() {
-            written
-        } else {
-            Some(given)
-        }
-    };
     let mut options = OptsBuilder::default()
         .prefer_socket(false)
-        .user(login(user, "user"))
-        .pass(login(password, "password"));
-    for (key, value) in settings {
+        .user((!user.is_empty()).then_some(user))
+        .pass((!password.is_empty()).then_some(password));
+    for (key, value) in settings(&dsn) {
         options = match key.as_str() {
             "host" => options.ip_or_hostname(value),
             "port" => options.tcp_port(

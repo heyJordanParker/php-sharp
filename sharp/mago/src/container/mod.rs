@@ -11,8 +11,6 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::commands::settings;
-
 use self::engine::Engine;
 use self::image::Descriptor;
 use self::image::Image;
@@ -145,15 +143,6 @@ impl Settings {
         })
     }
 
-    /// The variables the image sets: the mark that it is a published one, which makes a missing setting stop the start,
-    /// and then those of `sharp.toml`.
-    fn variables(&self) -> Vec<(String, String)> {
-        let mut variables = vec![(settings::PUBLISHED.to_owned(), "1".to_owned())];
-        variables.extend(self.env.iter().cloned());
-
-        variables
-    }
-
     /// What the container runs on `platform`: the program that serves a web app or runs a console app, which starts from
     /// the code `sharp publish` wrote where this `sharp` can write code for the platform, and compiles the app first
     /// everywhere else.
@@ -220,7 +209,7 @@ pub fn publish(
         let layer = image::build_layer(workspace, compiled, archive.as_deref(), settings.user)?;
         let run = Run {
             user: settings.user,
-            env: &settings.variables(),
+            env: &settings.env,
             labels: &settings.labels,
             ports: &settings.ports,
             command: &command,
@@ -437,10 +426,7 @@ mod tests {
         assert_eq!(settings.tags, ["2.0.0"]);
         assert_eq!(settings.platforms.len(), 2);
         assert_eq!(settings.user, 1000);
-        assert_eq!(
-            settings.variables(),
-            [("SHARP_PUBLISHED".to_owned(), "1".to_owned()), ("A".to_owned(), "b".to_owned())]
-        );
+        assert_eq!(settings.env, [("A".to_owned(), "b".to_owned())]);
     }
 
     #[test]

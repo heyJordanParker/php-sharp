@@ -15,25 +15,21 @@ use clap::Parser;
 use clap::Subcommand;
 
 use mago_database::clock::SystemClock;
-use mago_database::project;
 
 use crate::commands::activity;
 use crate::commands::build;
 use crate::commands::build::BuildCommand;
 use crate::commands::restore::Install;
 use crate::commands::run::run_generated;
-use crate::commands::task;
-use crate::commands::test_data;
-use crate::commands::test_data::TestData;
 use crate::commands::test_run::TestRun;
 use crate::commands::test_store::Passed;
 use crate::commands::test_store::project_key;
 use crate::config::Configuration;
-use crate::consts;
 use crate::error::Error;
 
 /// The files `sharp new web` writes, each as its path in the project and its template's bytes.
 pub const WEB: &[(&str, &[u8])] = &[
+    (".env.example", include_bytes!("../../templates/web/.env.example")),
     (".gitignore", include_bytes!("../../templates/web/.gitignore")),
     ("app/Commands.sharp", include_bytes!("../../templates/web/app/Commands.sharp")),
     ("app/Home/HomePage.sharphtml", include_bytes!("../../templates/web/app/Home/HomePage.sharphtml")),
@@ -48,6 +44,7 @@ pub const WEB: &[(&str, &[u8])] = &[
 
 /// The files `sharp new console` writes, each as its path in the project and its template's bytes.
 pub const CONSOLE: &[(&str, &[u8])] = &[
+    (".env.example", include_bytes!("../../templates/console/.env.example")),
     (".gitignore", include_bytes!("../../templates/console/.gitignore")),
     ("app/Commands.sharp", include_bytes!("../../templates/console/app/Commands.sharp")),
     ("app/Module.sharp", include_bytes!("../../templates/console/app/Module.sharp")),
@@ -126,8 +123,7 @@ fn is_package_name(name: &str) -> bool {
         })
 }
 
-/// Writes each of `files` under `root`, a text file with `{{name}}` filled in, and `{{sharp}}` as this release, which
-/// the project then builds with.
+/// Writes each of `files` under `root`, a text file with `{{name}}` filled in.
 fn write_project(files: &[(&str, &[u8])], root: &Path, name: &str) -> std::io::Result<()> {
     for (path, bytes) in files {
         let target = root.join(path);
@@ -135,7 +131,7 @@ fn write_project(files: &[(&str, &[u8])], root: &Path, name: &str) -> std::io::R
             std::fs::create_dir_all(folder)?;
         }
         match std::str::from_utf8(bytes) {
-            Ok(text) => std::fs::write(&target, text.replace("{{name}}", name).replace("{{sharp}}", consts::VERSION))?,
+            Ok(text) => std::fs::write(&target, text.replace("{{name}}", name))?,
             Err(_) => std::fs::write(&target, bytes)?,
         }
     }
@@ -196,7 +192,7 @@ impl AddMigrationCommand {
             root.join("app/Migrations/ModelSnapshot.sharp").is_file(),
         );
 
-        run_generated(configuration, color_choice, MIGRATIONS_ADD_FILE, &source, &[])
+        run_generated(configuration, color_choice, MIGRATIONS_ADD_FILE, &source)
     }
 
     /// Writes the migration into the project at `workspace`, stamped with `now`.
@@ -451,8 +447,6 @@ impl TestCommand {
         let threads = configuration.threads.max(1);
         let sources = configuration.source.paths.clone();
         let build = BuildCommand { hashes_tests: true, ..BuildCommand::default() };
-        let compiled = configuration.clone();
-        let ahead = test_data::ahead(&root);
         let (outcome, check) = activity::of(activity::CORES, || build.execute(configuration, color_choice));
         let outcome = outcome?;
         let step = |name: &str, counted| activity::Step {
@@ -472,45 +466,11 @@ impl TestCommand {
 
             return Ok(outcome.exit_code);
         }
-        let migrated = outcome.carries.migrated;
         let tests = outcome.carries.tests.unwrap_or_default();
         let mut passed = Passed::read(&root, project_key(&root, &sources));
         // A developer who names a test wants it run.
         let skipped = if self.all || self.filter.is_some() { BTreeMap::new() } else { passed.unchanged(&tests) };
-        let mut to_run = tests
-            .iter()
-            .filter(|test| !skipped.contains_key(&test.name))
-            .filter(|test| self.filter.as_deref().is_none_or(|filter| test.name.contains(filter)))
-            .peekable();
-        let data = if to_run.peek().is_none() {
-            TestData::default()
-        } else {
-            let runs_on = match project::read_runs_on(&root, project::this_platform()) {
-                Ok(runs_on) => runs_on,
-                Err(error) => {
-                    eprintln!("error: {error}");
-
-                    return Ok(ExitCode::FAILURE);
-                }
-            };
-            // A service is reached as any other effect is, by its address.
-            let services = !runs_on.services.is_empty();
-            let reached = to_run.any(|test| test.reaches_server || services && test.hash.is_none());
-            let data = match test_data::prepare(&root, &compiled, color_choice, reached, migrated, ahead) {
-                Ok(data) => data,
-                Err(code) => return Ok(code),
-            };
-            let first: Vec<&str> = runs_on.depends_on.iter().map(String::as_str).collect();
-            if let Err(message) = task::run_first(&root, &first, &data.environment, &data.programs) {
-                eprintln!("{message}");
-
-                return Ok(ExitCode::FAILURE);
-            }
-
-            data
-        };
         let run = TestRun {
-            environment: &data.environment,
             install: &install,
             root: &root,
             threads,

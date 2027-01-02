@@ -32,7 +32,6 @@ use crate::driver::Pooled;
 use crate::driver::StopsStatement;
 use crate::driver::field;
 use crate::driver::line;
-use crate::driver::owner_mark;
 use crate::driver::serialized_float;
 use crate::driver::serialized_string;
 use crate::driver::settings;
@@ -334,13 +333,11 @@ async fn connect(mut rest: &[u8]) -> Result<Connection, Failure> {
     let user = String::from_utf8_lossy(field(&mut rest)?).into_owned();
     let password = String::from_utf8_lossy(field(&mut rest)?).into_owned();
     let mut config = String::new();
-    let mut parts = settings(&dsn);
-    let owner = owner_mark(&mut parts)?;
-    for (key, value) in parts {
+    for (key, value) in settings(&dsn) {
         let _ = write!(config, "{key}={} ", quoted(&value));
     }
     for (key, value) in [("user", &user), ("password", &password)] {
-        if !owner && !value.is_empty() {
+        if !value.is_empty() {
             let _ = write!(config, "{key}={} ", quoted(value));
         }
     }
