@@ -417,6 +417,11 @@ fn included(
     if !INCLUDED.with_borrow_mut(|included| included.insert(full.clone())) && once {
         return Ok(Some(Mixed::Bool(true)));
     }
+    // A PHP# file declares only types, which the program holds compiled, so running one gives what a file that returns
+    // nothing gives.
+    if full.extension().is_some_and(|extension| extension == "sharp") {
+        return Ok(Some(Mixed::Int(1)));
+    }
     let kept =
         FILES.with_borrow(|files| files.get(&full).filter(|kept| kept.0 == changed).map(|kept| Rc::clone(&kept.1)));
     let prepared = match kept {

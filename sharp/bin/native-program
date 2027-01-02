@@ -12002,6 +12002,44 @@ registered
 OUTPUT
 [[ $(< "$project/sent") == *$'22\na:1:{i:0;s:5:"ready";}' ]]
 echo "The native program compiled an extension host, which ran its worker and was ready for requests."
+
+# A host stands wherever sharp.toml names it, also outside app/.
+mkdir tools
+cat > tools/host.php <<'PHP'
+<?php
+
+declare(strict_types=1);
+
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
+
+final class Tool
+{
+    public function name(): string
+    {
+        return "tool";
+    }
+}
+
+require __DIR__ . '/Named.sharp';
+
+echo (new Tool())->name(), " ", (new Tools\Named())->name(), "\n";
+new Worker(new Extension('app/tool', 'Tool', '1'))->run();
+PHP
+cat > tools/Named.sharp <<'SHARP'
+namespace Tools;
+
+public class Named
+{
+    public string name() => "named";
+}
+SHARP
+printf '\n[extension-hosts.tool]\nfile = "tools/host.php"\n' >> sharp.toml
+"$sharp" debug native "$project/tool" --host tools/host.php --runtime "$SHARP_EVAL_ARCHIVE" \
+    --system "$SHARP_SYSTEM_LIBRARIES"
+output=$("$project/tool" tool tools/host.php 3</dev/null 4>"$project/sent-tool" 2>&1) || true
+diff <(printf '%s\n' "$output") - <<< "tool named"
+echo "The native program compiled a host outside app/."
 }
 
 getters() {
