@@ -1024,7 +1024,6 @@ fn stored() {
     let sentence = b"The quick brown fox sat over the lazy dog";
     case("strcmp", "short", None, || string::strcmp(black_box(b"abcdef"), black_box(b"abcdeg")));
     case("strncasecmp", "short", None, || string::strncasecmp(black_box(b"ABCDEF"), black_box(b"abcdeg"), 6));
-    case("str_pad", "short", None, || string::str_pad(black_box(b"5"), 8, b"0", 0));
     case("wordwrap", "short", None, || string::wordwrap(black_box(sentence), 15, b"\n", false));
     case("wordwrap", "long", None, || string::wordwrap(black_box(sentence), 8, b"<br>", true));
     case("strnatcasecmp", "short", None, || string::natural_order(black_box(b"img12"), black_box(b"IMG10"), true));
