@@ -1,9 +1,10 @@
 //! A content-addressed store of objects, as Git's object database keeps them: each object is a blob of bytes, or a tree
 //! that names blobs and trees, stored once, under the hash of its kind and bytes. A tree whose few entries change is
 //! written again as a new tree beside the objects it keeps, so a store writes only what changed. A ref file names a
-//! root tree, and [`Objects::collect`] deletes each loose object no root reaches, as `git prune` does, and packs the
-//! objects the roots reach into one file once the loose ones or the packs are many, as `git gc --auto` does, so a reader
-//! opens one pack in place of a file for each object. A [`Batch`] writes every object it adds as one pack, as Git's
+//! root tree, and [`Objects::collect`] deletes each loose object no root reaches, as `git prune` does, packs the objects
+//! the roots reach into one file once the loose ones are many, as `git gc --auto` does, and packs the small packs into
+//! one once the packs are many, as `git repack --geometric` does, so a reader opens few packs in place of a file for
+//! each object. A [`Batch`] writes every object it adds as one pack, as Git's
 //! object-database transaction writes every object of one `git add`, so a writer of many objects makes two files.
 
 // A pack and its index are files of fixed byte order, as a compiled file is.
@@ -220,9 +221,13 @@ const GC_AUTO: usize = 6700;
 /// objects of `objects/17` and multiplies them by the 256 folders.
 const GC_AUTO_SAMPLE: &str = "17";
 
-/// How many packs a store holds before [`Objects::collect`] packs them into one. Each run that reads the store opens the
+/// How many packs a store holds before [`Objects::collect`] packs the small ones into one. Each run that reads the store opens the
 /// index of every pack, so it is far below the 50 of Git's `gc.autoPackLimit`.
 const GC_AUTO_PACK_LIMIT: usize = 8;
+
+/// How many times the bytes of all smaller packs together a pack holds to stay as it is when the packs are many, as the
+/// factor Git's `git maintenance` gives `git repack --geometric`.
+const GEOMETRIC_FACTOR: usize = 2;
 
 /// The folder of a store that holds its packs, as `.git/objects/pack` does.
 const PACK_FOLDER: &str = "pack";
@@ -509,9 +514,11 @@ impl Objects {
     /// Does nothing while the store holds no more loose objects than Git's `gc.auto`, estimated from the one fan-out
     /// folder [`GC_AUTO_SAMPLE`] as `git gc --auto` estimates them, and no more packs than its `gc.autoPackLimit`, so an
     /// object no root reaches stays until then. Over them, deletes each loose object no tree of `roots` reaches, and each
-    /// file a write left behind, and once more loose objects than `gc.auto` remain, or more packs than
-    /// `gc.autoPackLimit`, packs every object the roots reach into one pack and deletes the loose objects and the other
-    /// packs, as `git gc --auto` repacks, while nothing else writes to the store. Gives how many files it deleted.
+    /// file a write left behind. Once more loose objects than `gc.auto` remain, it then packs every object the roots
+    /// reach into one pack and deletes the loose objects and the other packs, as `git gc --auto` repacks. Once the packs
+    /// are more than `gc.autoPackLimit`, it packs the small ones alone into one, as `git repack --geometric` does, so it
+    /// costs what was written since and not what the store holds. Nothing else writes to the store meanwhile. Gives how
+    /// many files it deleted.
     ///
     /// # Errors
     ///
@@ -522,8 +529,10 @@ impl Objects {
         }
         let reached = self.reached(roots)?;
         let (mut deleted, loose) = self.sweep(&reached)?;
-        if loose > GC_AUTO || self.packs()?.len() > GC_AUTO_PACK_LIMIT {
+        if loose > GC_AUTO {
             deleted += self.repack(&reached)?;
+        } else if self.packs()?.len() > GC_AUTO_PACK_LIMIT {
+            deleted += self.repack_small(&reached)?;
         }
 
         Ok(deleted)
@@ -622,15 +631,43 @@ impl Objects {
     /// The pack is written as each object is read, as Git's `pack-objects` streams its pack, so the store never holds
     /// more than one object in memory. Gives how many files it deleted.
     fn repack(&self, reached: &HashSet<ObjectId>) -> io::Result<usize> {
-        let mut ids: Vec<ObjectId> = reached.iter().copied().collect();
+        let packs = self.packs()?;
+        let deleted = self.replace_packs(&packs.iter().collect::<Vec<_>>(), reached.iter().copied().collect())?;
+
+        Ok(deleted + self.sweep(&HashSet::new())?.0)
+    }
+
+    /// Writes the objects of `reached` the small packs hold into one new pack, then deletes those packs. Each other pack
+    /// holds [`GEOMETRIC_FACTOR`] times the bytes of all smaller ones, and the roots reach at least half of its objects,
+    /// so what no root reaches never outgrows what one does. Gives how many files it deleted.
+    fn repack_small(&self, reached: &HashSet<ObjectId>) -> io::Result<usize> {
+        let packs = self.packs()?;
+        let mut small: Vec<&Pack> = packs.iter().collect();
+        small.sort_by_key(|pack| (pack.map.len(), &pack.paths[1]));
+        let mut kept = HashSet::new();
+        while let Some((largest, smaller)) = small.split_last() {
+            let bytes: usize = smaller.iter().map(|pack| pack.map.len()).sum();
+            let live = largest.entries.iter().filter(|(id, _)| reached.contains(id)).count();
+            if largest.map.len() < GEOMETRIC_FACTOR * bytes || 2 * live < largest.entries.len() {
+                break;
+            }
+            kept.extend(largest.entries.iter().map(|(id, _)| *id));
+            small.pop();
+        }
+        let ids: HashSet<ObjectId> = small.iter().flat_map(|pack| &pack.entries).map(|(id, _)| *id).collect();
+
+        self.replace_packs(&small, ids.into_iter().filter(|id| reached.contains(id) && !kept.contains(id)).collect())
+    }
+
+    /// Writes the objects `ids` into one new pack, then deletes the packs `old`. Gives how many files it deleted.
+    fn replace_packs(&self, old: &[&Pack], mut ids: Vec<ObjectId>) -> io::Result<usize> {
         ids.sort_unstable();
-        let (pack_path, index_path) = self.write_pack(&ids, |id| self.read_any(id))?;
-        let old: Vec<PathBuf> = self.packs()?.iter().flat_map(|pack| pack.paths.clone()).collect();
+        let written = if ids.is_empty() { None } else { Some(self.write_pack(&ids, |id| self.read_any(id))?) };
         *self.packs.write().unwrap_or_else(PoisonError::into_inner) = None;
-        let mut deleted = self.sweep(&HashSet::new())?.0;
-        for path in old {
-            if path != pack_path && path != index_path {
-                fs::remove_file(&path).map_err(at(Operation::DeleteFile, &path))?;
+        let mut deleted = 0;
+        for path in old.iter().flat_map(|pack| &pack.paths) {
+            if written.as_ref().is_none_or(|(pack, index)| path != pack && path != index) {
+                fs::remove_file(path).map_err(at(Operation::DeleteFile, path))?;
                 deleted += 1;
             }
         }
@@ -1212,6 +1249,43 @@ mod tests {
         let (_, id) = reopened.read_tree(last).unwrap().get(b"number").unwrap();
         assert_eq!(reopened.read_blob(id).unwrap(), GC_AUTO_PACK_LIMIT.to_string().as_bytes());
         reopened.read_tree(roots[0]).unwrap_err();
+    }
+
+    #[test]
+    fn a_collection_keeps_a_large_pack_until_no_root_reaches_half_of_its_objects() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let pack = |names: &[String]| {
+            let batch = objects.batch().unwrap();
+            let mut tree = Tree::new();
+            for name in names {
+                tree.insert(name.as_str(), Kind::Blob, batch.write_blob(name.as_bytes()).unwrap());
+            }
+            let root = batch.write_tree(&tree).unwrap();
+            batch.finish().unwrap();
+
+            root
+        };
+        let sizes = || -> Vec<usize> { objects.packs().unwrap().iter().map(|pack| pack.entries.len()).collect() };
+        let large = pack(&(0..1000).map(|number| format!("large {number}")).collect::<Vec<_>>());
+        let small: Vec<ObjectId> = (0..GC_AUTO_PACK_LIMIT).map(|number| pack(&[format!("small {number}")])).collect();
+        let last = small[GC_AUTO_PACK_LIMIT - 1];
+
+        objects.collect(&[large, last]).unwrap();
+
+        assert_eq!(sizes(), [1001, 2]);
+        for root in [large, last] {
+            for (name, _, id) in objects.read_tree(root).unwrap().iter() {
+                assert_eq!(objects.read_blob(id).unwrap(), name);
+            }
+        }
+        objects.read_tree(small[0]).unwrap_err();
+
+        let small: Vec<ObjectId> = (0..GC_AUTO_PACK_LIMIT).map(|number| pack(&[format!("later {number}")])).collect();
+        objects.collect(&small).unwrap();
+
+        assert_eq!(sizes(), [2 * GC_AUTO_PACK_LIMIT]);
+        objects.read_tree(large).unwrap_err();
     }
 
     #[test]

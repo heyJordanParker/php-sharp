@@ -902,8 +902,10 @@ fn compile_into(
         .and_then(|_| Some((stored_analysis(&kept)?, stored_marker(&kept)?)));
     let analysis = restored.map(|(tree, marker)| (tree, analysis_key(configuration, marker)));
     let step = Phase::start("hosts load");
-    let (database, _) =
-        with_packages(orchestrator.load_listed(&configuration.source.workspace, listing)?.into_static());
+    let (database, _) = with_packages(
+        orchestrator.load_listed(&configuration.source.workspace, listing)?.into_static(),
+        prelude_database(),
+    );
     end_hosts_step(step);
     let library = standard_library(root, &database).map_err(OrchestratorError::General)?;
     let codex = library_codex(root, &database, None).map_err(OrchestratorError::General)?;
@@ -1408,12 +1410,18 @@ pub(crate) fn project_database(
     orchestrator: &Orchestrator<'_>,
     workspace: &Path,
 ) -> Result<(Database<'static>, HashSet<FileId>), Error> {
-    Ok(with_packages(orchestrator.load_database(workspace, true, None, None)?.into_static()))
+    Ok(with_packages(orchestrator.load_database(workspace, true, None, None)?.into_static(), prelude_database()))
 }
 
-/// The project's database, as [`project_database`] gives it, from `database`, every file the analyzer loads.
-fn with_packages(mut database: Database<'static>) -> (Database<'static>, HashSet<FileId>) {
-    database.merge_base(Prelude::decode_database(mago_prelude::ENCODED).expect("Failed to decode embedded prelude"));
+/// The files of the prelude embedded in the checker.
+fn prelude_database() -> Database<'static> {
+    Prelude::decode_database(mago_prelude::ENCODED).expect("Failed to decode embedded prelude")
+}
+
+/// The project's database, as [`project_database`] gives it, from `database`, every file the analyzer loads, and
+/// `prelude`, the [`prelude_database`].
+fn with_packages(mut database: Database<'static>, prelude: Database<'static>) -> (Database<'static>, HashSet<FileId>) {
+    database.merge_base(prelude);
     let packaged: Vec<File> = database
         .files()
         .filter(|file| file.file_type == FileType::Vendored && Dialect::of(file).is_sharp())
@@ -2406,7 +2414,7 @@ fn server_over(
     configuration: &Configuration,
     orchestrator: &Orchestrator<'_>,
 ) -> Result<Server, Error> {
-    let (database, included) = with_packages(database);
+    let (database, included) = with_packages(database, prelude_database());
     let codex = library_codex(&configuration.source.workspace, &database, None).map_err(OrchestratorError::General)?;
 
     Ok(Server::new(database, decode_prelude, server_settings(orchestrator))
@@ -2799,7 +2807,7 @@ impl<T> Alongside<T> {
     }
 
     /// Lets it run to its end with nobody waiting for it.
-    fn leave(mut self) {
+    pub(crate) fn leave(mut self) {
         drop(self.0.take());
     }
 }
@@ -2810,6 +2818,25 @@ impl<T> Drop for Alongside<T> {
             let _ = running.join();
         }
     }
+}
+
+/// What `beside`, on a thread of its own, and `run` give, which run at once and end before this returns.
+///
+/// # Errors
+///
+/// Returns the error of starting the thread.
+fn beside_each_other<Beside: Send, Ran>(
+    configuration: &Configuration,
+    beside: impl FnOnce() -> Beside + Send,
+    run: impl FnOnce() -> Ran,
+) -> Result<(Beside, Ran), Error> {
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().stack_size(configuration.stack_size);
+        let beside = thread.spawn_scoped(scope, beside).map_err(Error::BuildingRuntime)?;
+        let ran = run();
+
+        Ok((beside.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)), ran))
+    })
 }
 
 /// What [`compiled`] keeps for a whole `mago analyze`, as [`Loaded`] gives it.
@@ -3114,6 +3141,7 @@ fn compiled_unless_overtaken(
         )));
     }
     let engine = Alongside::start("code-engine", configuration, start_code_engine);
+    let prelude = Alongside::start("prelude", configuration, prelude_database);
     if let Some(beside) = beside {
         beside.read();
     }
@@ -3152,24 +3180,23 @@ fn compiled_unless_overtaken(
     // A record the compile can't delete is in a folder it then fails to write its compiled files to.
     let _ = std::fs::remove_file(&record_path);
     // A project with no PHP# file gets no `.sharp` folder to keep a record in.
-    let mut record = sources
-        .keys()
-        .any(|name| is_project_sharp_name(name))
-        .then(|| {
-            Record::start(
-                configuration,
-                &root,
-                &sources,
-                listing.folders().clone(),
-                &compiled_folder,
-                autoloader.as_deref(),
-                &stamps,
-            )
-        })
-        .flatten();
-    let database = orchestrator.load_listed(workspace, &listing)?.into_static();
+    let keeps_record = sources.keys().any(|name| is_project_sharp_name(name));
+    let (mut record, database) = beside_each_other(
+        configuration,
+        || {
+            let folders = listing.folders().clone();
+            let autoloader = autoloader.as_deref();
+
+            keeps_record
+                .then(|| Record::start(configuration, &root, &sources, folders, &compiled_folder, autoloader, &stamps))
+                .flatten()
+        },
+        || orchestrator.load_listed(workspace, &listing),
+    )?;
+    let database = database?.into_static();
     let loaded_files = (keeping == Keeping::Files).then(|| database.clone());
-    let (database, included) = with_packages(database);
+    let (database, included) =
+        with_packages(database, prelude.and_then(Alongside::end).unwrap_or_else(prelude_database));
     stamps.load(database.files());
     load.end();
 
@@ -3217,7 +3244,7 @@ fn compiled_unless_overtaken(
             let _ = codex.translations();
         })
     });
-    let library_classes = library_classes(&root, &database, codex.as_deref());
+    let library_classes = Arc::new(library_classes(&root, &database, codex.as_deref()));
     // The library's own package, whose root is the project's, compiles the library once for every platform, as PHP#
     // releases it, so each of its compiled files names the release in place of this checker build.
     let releases_library = database.files().any(|file| {
@@ -3364,14 +3391,35 @@ fn compiled_unless_overtaken(
 
             Alongside::start("registry", configuration, move || Registry::of(&server, declares_plain_classes))
         });
+        let hosts_folder = hosts_folder_of(configuration, &root)?;
+        // A compile whose outcome depends on what no record holds keeps none, and so no analysis under its marker.
+        let marker_of =
+            |is_kept: bool| record.as_ref().map(|record| record.marker).filter(|_| is_kept && compiled_folder.is_dir());
+        // No step past the laws changes the analysis, so it is stored beside them. The hosts' analysis keeps its own
+        // after it.
+        let mut split = split.flatten();
+        let mut store = |is_kept: bool| {
+            let marker = marker_of(is_kept).filter(|_| is_final)?;
+            let (server, settings, split) = (Arc::clone(&server), configuration.clone(), split.take());
+            let (hosts_folder, root, folder) = (hosts_folder.clone(), root.clone(), compiled_folder.clone());
+
+            Alongside::start("store-analysis", configuration, move || {
+                let split = split.and_then(Alongside::end).transpose()?;
+
+                store_analysis(&server, &settings, &hosts_folder, &root, &folder, marker, (split, stored_tree))
+            })
+        };
+        let (mut has_checked_laws, mut storing) = (false, None);
         let compilations = server.compile(
             Folder { last, compiled: &compiled, intact: &mut intact, write: &write },
             recording_stamp(&stamps, &stamped),
             |translations, reach, errored| {
-                lean.check(translations, reach, errored).map(|checked| {
-                    outcomes_kept = checked.outcomes_kept;
-                    checked.issues
-                })
+                let checked = lean.check(translations, reach, errored)?;
+                outcomes_kept = checked.outcomes_kept;
+                has_checked_laws = true;
+                storing = store(outcomes_kept);
+
+                Ok(checked.issues)
             },
             &library,
             |issues| issues,
@@ -3387,29 +3435,28 @@ fn compiled_unless_overtaken(
             None => None,
         };
         let write_phase = Phase::start("write");
-        // No step below changes what the compile gave or the analysis it ran, so each is written beside them. The hosts'
-        // analysis keeps its own after it.
+        // No step below changes what the compile gave.
         let compiled_files = Arc::new(compiled_files);
         let encoding = {
             let (compiled_files, configuration_hash) = (Arc::clone(&compiled_files), configuration_hash(configuration));
 
             Alongside::start("compiled-files", configuration, move || encoded(&compiled_files, configuration_hash))
         };
-        let hosts_folder = hosts_folder_of(configuration, &root)?;
-        let marker = record.as_ref().map(|record| record.marker).filter(|_| outcomes_kept && compiled_folder.is_dir());
-        let storing = marker.filter(|_| !matches!(keeping, Keeping::Hosts(_))).and_then(|marker| {
-            let (server, configuration, split) = (Arc::clone(&server), configuration.clone(), split.flatten());
-            let (hosts_folder, root, folder) = (hosts_folder.clone(), root.clone(), compiled_folder.clone());
-
-            Alongside::start("store-analysis", &configuration.clone(), move || {
-                let split = split.and_then(Alongside::end).transpose()?;
-
-                store_analysis(&server, &configuration, &hosts_folder, &root, &folder, marker, (split, stored_tree))
-            })
-        });
+        if !has_checked_laws {
+            storing = store(outcomes_kept);
+        }
+        let marker = marker_of(outcomes_kept);
         let database = server.database();
         let registry = registry.flatten().and_then(Alongside::end);
-        let registry = registry.unwrap_or_else(|| Registry::of(&server, declares_plain_classes));
+        let registry = Arc::new(registry.unwrap_or_else(|| Registry::of(&server, declares_plain_classes)));
+        let mapping = {
+            let (compiled_files, library_classes) = (Arc::clone(&compiled_files), Arc::clone(&library_classes));
+            let registry = Arc::clone(&registry);
+
+            Alongside::start("class-map", configuration, move || {
+                class_map(&compiled_files, &library_classes, &registry.plain_classes)
+            })
+        };
         let mut stamped = in_path_order(stamped);
         stamped.extend(served_stamps(&stamps, database, autoloader.as_deref())?);
 
@@ -3466,8 +3513,18 @@ fn compiled_unless_overtaken(
             }
         }
 
-        let inputs = listener_inputs(database, |path| stamps.stamp(path))?;
-        if !inputs.is_empty() {
+        let scan_path = current.join(extension_list::SCAN);
+        let scan = || -> Result<_, Error> {
+            let last_scan = read_in_generation(&current, &scan_path)?;
+            let extensions = extension_list::extensions_json(&root, listing.folders(), last_scan.as_deref(), BUILD_ID)?;
+
+            Ok((last_scan, extensions))
+        };
+        let table = || -> Result<_, Error> {
+            let inputs = listener_inputs(database, |path| stamps.stamp(path))?;
+            if inputs.is_empty() {
+                return Ok((inputs, None));
+            }
             let tabled = |file_id: &FileId| in_listener_table(&accepted, server.database(), file_id);
             let externs: Vec<&ExternAttributes> =
                 registry.externs.iter().filter(|line| tabled(&line.file_id)).collect();
@@ -3475,13 +3532,12 @@ fn compiled_unless_overtaken(
             let accepted: Vec<&Listener> =
                 registry.listeners.iter().filter(|listener| tabled(&listener.file_id)).collect();
             let servers: Vec<&McpServer> = registry.servers.iter().filter(|served| tabled(&served.file_id)).collect();
-            let table = current.join(LISTENERS);
-            let packages = package_folders(&root);
+
             let bytes = listener_table(
                 &inputs,
                 &accepted,
                 registry.dispatcher,
-                &packages,
+                &package_folders(&root),
                 &externs,
                 &registry.effects,
                 &families,
@@ -3489,17 +3545,25 @@ fn compiled_unless_overtaken(
                 &registry.modules,
                 &compiled_files,
             );
-            if let Some(generation) = &generation {
+
+            Ok((inputs, Some(bytes)))
+        };
+        let (scanned, listeners) = if generation.is_some() {
+            let (scanned, listeners) = beside_each_other(configuration, scan, table)?;
+
+            (Some(scanned?), listeners)
+        } else {
+            (None, table())
+        };
+        let (inputs, listeners) = listeners?;
+        if let (Some(generation), Some((last_scan, extensions))) = (generation, scanned) {
+            if let Some(bytes) = listeners {
+                let table = current.join(LISTENERS);
                 generation.write(&table, &bytes)?;
                 published.push((table, unit::source_hash(&bytes)));
             }
-        }
-        if let Some(generation) = generation {
             let settings = current.join(SERVER_SETTINGS);
             generation.write(&settings, &server_json(configuration)?)?;
-            let scan_path = current.join(extension_list::SCAN);
-            let last_scan = read_in_generation(&current, &scan_path)?;
-            let extensions = extension_list::extensions_json(&root, listing.folders(), last_scan.as_deref(), BUILD_ID)?;
             generation.write(&current.join(extension_list::EXTENSIONS), &extensions.json)?;
             // The scan records each file of vendor/ as this checkout holds it, for the next compile to read, so a
             // publish holds none.
@@ -3560,10 +3624,13 @@ fn compiled_unless_overtaken(
                 written.insert(compiled_folder.join(ANALYSIS_OBJECTS));
             }
             written.insert(compiled_folder.join(PROOFS));
+            let classes = mapping
+                .and_then(Alongside::end)
+                .unwrap_or_else(|| class_map(&compiled_files, &library_classes, &registry.plain_classes));
             // The last compile's record holds each of these files' hash, which the write compares in place of their bytes.
             for (name, bytes) in codex_bytes.map(|bytes| (LIBRARY_CODEX, bytes)).into_iter().chain([
                 (AUTOLOAD, autoload_script(&root)?),
-                (CLASSES, class_map(&compiled_files, &library_classes, &registry.plain_classes)),
+                (CLASSES, classes),
                 (EXPORTS, exports_script(&compiled_files)),
             ]) {
                 let path = compiled_folder.join(name);
@@ -4871,7 +4938,18 @@ fn library_checker() -> [u8; 16] {
 /// The codex of the standard library beside sharp, which most projects install, read while the compile loads the project.
 pub(crate) struct CodexAhead {
     package: PathBuf,
-    reading: Alongside<Result<(LibraryCodex, [u8; 16]), String>>,
+    reading: Alongside<Result<ReadCodex, String>>,
+}
+
+/// The codex in the `.sharp` folder of a package of the library.
+struct ReadCodex {
+    codex: LibraryCodex,
+    /// The hash of the sources it was compiled from.
+    sources: [u8; 16],
+    /// The generation beside it, which holds a compiled file of each of the library's files.
+    generation: PathBuf,
+    /// Whether the release of this checker compiled that generation.
+    is_of_this_release: bool,
 }
 
 impl CodexAhead {
@@ -4930,22 +5008,29 @@ fn read_compiled_files(path: &Path, configuration: [u8; 16]) -> (CompiledFiles, 
     (CompiledFiles::decode(bytes.as_deref().unwrap_or_default(), BUILD_ID, configuration), hash)
 }
 
-/// The codex in the `.sharp` folder of the library's package `package`, and the hash of the sources it was compiled from.
-fn read_codex(package: &Path) -> Result<(LibraryCodex, [u8; 16]), String> {
+/// The codex in the `.sharp` folder of the library's package `package`.
+fn read_codex(package: &Path) -> Result<ReadCodex, String> {
     let reinstall = "Reinstall PHP#.";
-    let path = package.join(unit::COMPILED_FOLDER).join(LIBRARY_CODEX);
+    let folder = package.join(unit::COMPILED_FOLDER);
+    let path = folder.join(LIBRARY_CODEX);
     // SAFETY: nothing writes into the file. A compile of the library and an install each put a new one in its place.
     let mapped = std::fs::File::open(&path).and_then(|file| unsafe { Mmap::map(&file) });
     let Ok(bytes) = mapped.map(Bytes::from_owner) else {
         return Err(format!("{} is missing, so the PHP# standard library can't be read. {reinstall}", path.display()));
     };
 
-    LibraryCodex::decode(&bytes, VERSION).map_err(|error| match error {
+    let (codex, sources) = LibraryCodex::decode(&bytes, VERSION).map_err(|error| match error {
         CodexError::OtherRelease(release) => format!(
             "This project's PHP# standard library was compiled by PHP# {release}, and mago is {VERSION}. {reinstall}"
         ),
         CodexError::Unreadable => format!("{} is damaged. {reinstall}", path.display()),
-    })
+    })?;
+    let generation = unit::newest_generation(&folder);
+    let released = read_in_generation(&generation, &generation.join(unit::GENERATION_INPUTS)).ok().flatten();
+    let header = released.as_deref().and_then(unit::generation_header);
+    let is_of_this_release = header.is_some_and(|(header, _)| header.checker == library_checker());
+
+    Ok(ReadCodex { codex, sources, generation, is_of_this_release })
 }
 
 /// The standard library's codex, which the project's analysis takes the library from: the one PHP# wrote at its release
@@ -4972,9 +5057,8 @@ pub(crate) fn library_codex(
     let Some(package) = library_package(root, first) else {
         return Ok(None);
     };
-    let folder = package.join(unit::COMPILED_FOLDER);
     let reinstall = "Reinstall PHP#.";
-    let (mut codex, sources) = ahead
+    let ReadCodex { mut codex, sources, generation, is_of_this_release } = ahead
         .filter(|ahead| ahead.package == package)
         .and_then(|ahead| ahead.reading.end())
         .unwrap_or_else(|| read_codex(&package))?;
@@ -4984,14 +5068,10 @@ pub(crate) fn library_codex(
              sources. {reinstall}"
         ));
     }
-    let release = library_checker();
-    let generation = unit::newest_generation(&folder);
-    let stamps = generation.join(unit::GENERATION_INPUTS);
-    let released = read_in_generation(&generation, &stamps).ok().flatten();
-    if !released.as_deref().and_then(unit::generation_header).is_some_and(|(header, _)| header.checker == release) {
+    if !is_of_this_release {
         return Err(format!(
             "{} was compiled by another release of PHP#, and mago is {VERSION}. {reinstall}",
-            stamps.display()
+            generation.join(unit::GENERATION_INPUTS).display()
         ));
     }
     // The release named each library file from the package's folder, and the project names it from its own.

@@ -53,6 +53,7 @@ use mago_syntax::cst::Node;
 use mago_syntax::cst::Property;
 use mago_syntax::parser::parse_file;
 
+use crate::commands::compile::Alongside;
 use crate::commands::compile::configuration_hash;
 use crate::commands::compile::restored_server;
 use crate::commands::packages::project_name;
@@ -240,7 +241,7 @@ impl NativeCommand {
         }
         if let Some(Ended::Done(done)) = &ended
             && Some(done.inputs) == inputs
-            && std::fs::rename(&done.executable, &self.executable).is_ok()
+            && self.replace_executable(&done.executable, &configuration).is_ok()
         {
             read.end();
             server.leak();
@@ -281,6 +282,18 @@ impl NativeCommand {
         }
 
         Ok(linked.map_or_else(|message| Refused(message).print(), |()| ExitCode::SUCCESS))
+    }
+
+    /// Names the file `written` as the executable. The system frees the file it replaces once nobody holds it, which takes
+    /// longer than the new name does, so a thread nobody waits for holds it until then.
+    fn replace_executable(&self, written: &Path, configuration: &Configuration) -> std::io::Result<()> {
+        let replaced = std::fs::File::open(&self.executable);
+        std::fs::rename(written, &self.executable)?;
+        if let Some(freeing) = Alongside::start("replaced-program", configuration, move || drop(replaced)) {
+            freeing.leave();
+        }
+
+        Ok(())
     }
 
     /// Writes the record of an executable that was compiled from `inputs`. Without it the next build compiles the program
