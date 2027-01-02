@@ -1,4 +1,5 @@
 @import Sharp.UI.Combobox as ComboboxState;
+@import Sharp.Web.DomKey;
 <div data-slot="combobox" class=@`relative w-full ${this.class}`>
   <input id=@this.id role="combobox" autocomplete="off" aria-autocomplete="list" aria-expanded=@(this.state.value.open ? "true" : "false") aria-controls=@`${this.id}-list` placeholder=@this.placeholder value=@this.state.value.query @oninput=@((DomEvent e) => this.state.update(box => box.type(e.value))) @onfocus=@(() => this.state.update(box => box.show())) @onkeydown=@this.press class="h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs transition-[color,box-shadow] outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive md:text-sm" />
   @if (this.state.value.open) {
@@ -22,7 +23,7 @@
 
     private void press(DomEvent pressed)
     {
-        if (pressed.key == "ArrowDown" || pressed.key == "ArrowUp" || pressed.key == "Enter") {
+        if (pressed.key == DomKey.ArrowDown || pressed.key == DomKey.ArrowUp || pressed.key == DomKey.Enter) {
             pressed.preventDefault();
         }
         this.state.update(box => box.press(pressed.key));

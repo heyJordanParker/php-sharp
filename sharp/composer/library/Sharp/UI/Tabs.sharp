@@ -1,5 +1,7 @@
 namespace Sharp.UI;
 
+import Sharp.Web.DomKey;
+
 public struct Tabs
 {
     public Tabs(
@@ -13,12 +15,13 @@ public struct Tabs
 
     public Tabs previous() => this.selected > 0 ? this.select(this.selected - 1) : this.select(this.count - 1);
 
-    public Tabs press(string key) => match (key) {
-        "ArrowRight" or "ArrowDown" => this.next(),
-        "ArrowLeft" or "ArrowUp" => this.previous(),
-        "Home" => this.select(0),
-        "End" => this.select(this.count - 1),
-        default => this,
+    public Tabs press(DomKey key) => match (key) {
+        DomKey.ArrowRight or DomKey.ArrowDown => this.next(),
+        DomKey.ArrowLeft or DomKey.ArrowUp => this.previous(),
+        DomKey.Home => this.select(0),
+        DomKey.End => this.select(this.count - 1),
+        DomKey.Backspace or DomKey.Delete or DomKey.Enter or DomKey.Escape or DomKey.PageDown or DomKey.PageUp
+            or DomKey.Space or DomKey.Tab or DomKey.Other => this,
     };
 
     law oneIsSelected(Tabs tabs, int tab) =>

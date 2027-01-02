@@ -158,13 +158,13 @@ const page = (tell, asks) => {
   return {
     at,
     contents,
-    /** Runs the commands. `root` and `before` say where a first drawing goes, and `taken` that the server sent it. */
-    run: (text, root, before, taken) => {
+    /** Says where the next drawing goes: before `before` in `root`. `taken` says that the server sent it. */
+    stand: (root, before, taken) => {
+      places.length = 0;
+      [parent, next, sent] = [root, before, taken];
+    },
+    run: (text) => {
       const fields = text.split('\0');
-      if (root) {
-        places.length = 0;
-        [parent, next, sent] = [root, before, taken];
-      }
       for (let i = 0; i < fields.length - 1; ) {
         const command = commands[fields[i++]];
         command(...fields.slice(i, (i += command.length)));

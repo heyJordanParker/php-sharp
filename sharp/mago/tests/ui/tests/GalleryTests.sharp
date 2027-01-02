@@ -1,0 +1,133 @@
+namespace Tests;
+
+import App.Web;
+import Sharp.IO.Files;
+import Sharp.IO.SystemFiles;
+import Sharp.System.Environment;
+import Sharp.System.Process;
+import Sharp.System.SystemEnvironment;
+import Sharp.System.SystemProcess;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Sharp.Testing.TestBrowser;
+import Sharp.Time.Clock;
+import Sharp.Time.SystemClock;
+
+// The browser is a program this computer runs.
+module : Tests
+{
+    singleton Clock = SystemClock;
+    singleton Environment = SystemEnvironment;
+    singleton Files = SystemFiles;
+    singleton Process = SystemProcess;
+}
+
+// To run them, copy this folder to an empty one, run `sharp ui add` there with the name of every component, and then
+// `sharp test`.
+public class GalleryTests
+{
+    private const string FOCUS = "document.activeElement.id || document.activeElement.ariaLabel";
+
+    private TestBrowser<Web> browser;
+
+    public GalleryTests(Process process, Environment environment, Files files, Clock clock)
+    {
+        this.browser = new TestBrowser<Web>(process, environment, files, clock);
+    }
+
+    [Test]
+    public async void aPageTheServerNeverDrawsReadsItsOwnAddress()
+    {
+        await this.browser.open("/address?x=1");
+        const address = await this.browser.text("#address");
+        await this.browser.close();
+
+        Expect.that(address == "http://localhost/address?x=1");
+    }
+
+    [Test]
+    public async void theArrowsMoveThroughTheTabsWithTheFocus()
+    {
+        await this.browser.open("/");
+        await this.browser.click("#views-tab-0");
+        await this.browser.press("ArrowRight");
+        const next = await this.browser.evaluate(GalleryTests.FOCUS);
+        const shown = await this.browser.text("#view");
+        await this.browser.press("Home");
+        const first = await this.browser.evaluate(GalleryTests.FOCUS);
+        await this.browser.close();
+
+        Expect.that(`${next ?? ""} ${shown} ${first ?? ""}` == "views-tab-1 A board views-tab-0");
+    }
+
+    [Test]
+    public async void aDateIsPickedWithTheKeysAndTheFocusComesBack()
+    {
+        await this.browser.open("/");
+        await this.browser.evaluate("document.querySelector('#day').focus()");
+        await this.browser.press("Enter");
+        const active = await this.browser.evaluate(GalleryTests.FOCUS);
+        await this.browser.press("ArrowDown");
+        await this.browser.press("ArrowRight");
+        const moved = await this.browser.evaluate(GalleryTests.FOCUS);
+        await this.browser.press("Enter");
+        const focused = await this.browser.evaluate(GalleryTests.FOCUS);
+        const picked = await this.browser.text("#day");
+        const days = await this.browser.count("#day-days");
+        await this.browser.press("Enter");
+        await this.browser.press("Escape");
+        const left = await this.browser.count("#day-days");
+        await this.browser.close();
+
+        Expect.that(`${active ?? ""} ${moved ?? ""}` == "2026-12-24 2027-01-01");
+        Expect.that(`${focused ?? ""} ${picked} ${days} ${left}` == "day 2027-01-01 0 0");
+    }
+
+    [Test]
+    public async void eachListTakesWhatItsKeysPick()
+    {
+        await this.browser.open("/");
+        await this.browser.click("#size");
+        await this.browser.press("ArrowDown");
+        await this.browser.press("Enter");
+        const size = await this.browser.text("#size");
+        await this.browser.fill("#city", "rot");
+        const found = await this.browser.count("#city-list [role=option]");
+        await this.browser.press("Enter");
+        const city = await this.browser.value("#city");
+        await this.browser.fill("[data-slot=command] input", "arc");
+        await this.browser.press("Enter");
+        const ran = await this.browser.text("#ran");
+        await this.browser.close();
+
+        Expect.that(`${size.trim()} ${found} ${city} ${ran}` == "Large 1 Rotterdam Archive");
+    }
+
+    [Test]
+    public async void aDialogOpensAndItsButtonClosesIt()
+    {
+        await this.browser.open("/");
+        for (const name of ["delete", "rename", "drawer", "sheet"]) {
+            await this.browser.click(`[commandfor=${name}][command=show-modal]`);
+            Expect.that(await this.browser.evaluate("document.querySelector('dialog[open]').id") == name);
+            await this.browser.click(`#${name} [commandfor=${name}]`);
+            Expect.that(await this.browser.count("dialog[open]") == 0);
+        }
+        await this.browser.close();
+    }
+
+    [Test]
+    public async void aToggleATableAndAToastShowWhatAClickDoes()
+    {
+        await this.browser.open("/");
+        await this.browser.click("[data-slot=toggle]");
+        const bold = await this.browser.text("#bold");
+        await this.browser.evaluate("[...document.querySelectorAll('[data-slot=button]')].find(e => e.textContent.trim() == 'Next').click()");
+        await this.browser.shows("Edsger");
+        await this.browser.click("#toast");
+        await this.browser.shows("Saved");
+        await this.browser.close();
+
+        Expect.that(bold == "bold");
+    }
+}

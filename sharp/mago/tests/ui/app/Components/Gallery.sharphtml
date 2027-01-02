@@ -1,0 +1,145 @@
+@import Sharp.Time.Date;
+@import Sharp.UI.Combobox as ComboboxState;
+@import Sharp.UI.Command as CommandState;
+@import Sharp.UI.DataTable as DataTableState;
+@import Sharp.UI.DatePicker as DatePickerState;
+@import Sharp.UI.Select as SelectState;
+@import Sharp.UI.Slider as SliderState;
+@import Sharp.UI.Tabs as TabsState;
+@import Sharp.UI.Toasts;
+<main class="mx-auto grid max-w-3xl gap-8 p-8">
+  <Breadcrumb><BreadcrumbList>
+    <BreadcrumbItem><BreadcrumbLink href="/">Home</BreadcrumbLink></BreadcrumbItem>
+    <BreadcrumbSeparator />
+    <BreadcrumbItem><BreadcrumbPage>Gallery</BreadcrumbPage></BreadcrumbItem>
+  </BreadcrumbList></Breadcrumb>
+
+  <Accordion>
+    <AccordionItem group="faq"><AccordionTrigger>Is it fast?</AccordionTrigger><AccordionContent>Yes.</AccordionContent></AccordionItem>
+    <AccordionItem group="faq"><AccordionTrigger>Is it small?</AccordionTrigger><AccordionContent>Yes.</AccordionContent></AccordionItem>
+  </Accordion>
+
+  <Alert><AlertTitle>Heads up</AlertTitle><AlertDescription>A component is a file of your own.</AlertDescription></Alert>
+  <Alert variant=@AlertVariant.Destructive><AlertTitle>Failed</AlertTitle><AlertDescription>The card was refused.</AlertDescription></Alert>
+
+  <div class="flex flex-wrap items-center gap-3">
+    <AlertDialogTrigger for="delete">Delete</AlertDialogTrigger>
+    <AlertDialogContent id="delete">
+      <AlertDialogHeader><AlertDialogTitle>Delete the order?</AlertDialogTitle><AlertDialogDescription>Nothing brings it back.</AlertDialogDescription></AlertDialogHeader>
+      <AlertDialogFooter><AlertDialogCancel for="delete">Cancel</AlertDialogCancel><AlertDialogAction for="delete">Delete</AlertDialogAction></AlertDialogFooter>
+    </AlertDialogContent>
+
+    <DialogTrigger for="rename">Rename</DialogTrigger>
+    <DialogContent id="rename">
+      <DialogHeader><DialogTitle>Rename</DialogTitle><DialogDescription>Give the order a name.</DialogDescription></DialogHeader>
+      <Input aria-label="Name" />
+      <DialogFooter><DialogClose for="rename">Done</DialogClose></DialogFooter>
+    </DialogContent>
+
+    <DrawerTrigger for="drawer">Drawer</DrawerTrigger>
+    <DrawerContent id="drawer">
+      <DrawerHeader><DrawerTitle>Move</DrawerTitle><DrawerDescription>Pick a shelf.</DrawerDescription></DrawerHeader>
+      <DrawerFooter><DrawerClose for="drawer">Done</DrawerClose></DrawerFooter>
+    </DrawerContent>
+
+    <SheetTrigger for="sheet">Sheet</SheetTrigger>
+    <SheetContent id="sheet" side=@SheetSide.Left>
+      <SheetHeader><SheetTitle>Filters</SheetTitle><SheetDescription>Narrow the list.</SheetDescription></SheetHeader>
+      <SheetFooter><SheetClose for="sheet">Done</SheetClose></SheetFooter>
+    </SheetContent>
+
+    <PopoverTrigger for="popover">Popover</PopoverTrigger>
+    <PopoverContent id="popover">Any markup.</PopoverContent>
+
+    <DropdownMenuTrigger for="menu">Menu</DropdownMenuTrigger>
+    <DropdownMenuContent id="menu">
+      <DropdownMenuLabel>Order</DropdownMenuLabel>
+      <DropdownMenuSeparator />
+      <DropdownMenuGroup><DropdownMenuItem>Print<DropdownMenuShortcut>⌘P</DropdownMenuShortcut></DropdownMenuItem></DropdownMenuGroup>
+    </DropdownMenuContent>
+
+    <HoverCard><HoverCardTrigger>Ada</HoverCardTrigger><HoverCardContent>Wrote the first program.</HoverCardContent></HoverCard>
+    <Tooltip><TooltipTrigger>Hover</TooltipTrigger><TooltipContent>A hint</TooltipContent></Tooltip>
+  </div>
+
+  <div class="flex flex-wrap items-center gap-3">
+    <Avatar><AvatarImage src="/ada.png" alt="Ada" /><AvatarFallback>AL</AvatarFallback></Avatar>
+    <Badge>New</Badge>
+    <ButtonGroup><Button>Save</Button><Button variant=@ButtonVariant.Outline>Cancel</Button></ButtonGroup>
+    <KbdGroup><Kbd>⌘</Kbd><Kbd>K</Kbd></KbdGroup>
+    <Spinner />
+    <Skeleton class="h-4 w-24" />
+    <Toggle pressed=@this.bold>Bold</Toggle>
+    <output id="bold">@(this.bold.value ? "bold" : "plain")</output>
+  </div>
+
+  <AspectRatio ratio="16 / 9" class="w-48 bg-muted">16:9</AspectRatio>
+
+  <Card>
+    <CardHeader><CardTitle>Order 1</CardTitle><CardDescription>Ada</CardDescription><CardAction>Open</CardAction></CardHeader>
+    <CardContent>Two lamps</CardContent>
+    <CardFooter>40.00</CardFooter>
+  </Card>
+
+  <Collapsible><CollapsibleTrigger>More</CollapsibleTrigger><CollapsibleContent>Less</CollapsibleContent></Collapsible>
+
+  <Empty><EmptyHeader><EmptyTitle>No orders</EmptyTitle><EmptyDescription>Add the first one.</EmptyDescription></EmptyHeader><EmptyContent><Button>Add</Button></EmptyContent></Empty>
+
+  <FieldSet>
+    <FieldLegend>Delivery</FieldLegend>
+    <FieldGroup>
+      <Field><FieldLabel for="street">Street</FieldLabel><Input id="street" /><FieldDescription>With its number.</FieldDescription><FieldError>It has none.</FieldError></Field>
+      <Field><Label for="note">Note</Label><Textarea id="note" /></Field>
+      <Field><Label for="gift">Gift</Label><Checkbox id="gift" /></Field>
+      <Field><Label for="fast">Fast</Label><Switch id="fast" /></Field>
+      <RadioGroup><RadioGroupItem name="size" value="s" aria-label="Small" /><RadioGroupItem name="size" value="l" aria-label="Large" /></RadioGroup>
+      <NativeSelect aria-label="Country"><NativeSelectOptGroup label="Europe"><NativeSelectOption value="bg">Bulgaria</NativeSelectOption></NativeSelectOptGroup></NativeSelect>
+      <InputGroup><InputGroupAddon>€</InputGroupAddon><InputGroupInput aria-label="Price" /></InputGroup>
+    </FieldGroup>
+  </FieldSet>
+
+  <ItemGroup><Item><ItemMedia>1</ItemMedia><ItemContent><ItemTitle>Lamp</ItemTitle><ItemDescription>Brass</ItemDescription></ItemContent><ItemActions>Edit</ItemActions></Item></ItemGroup>
+
+  <Separator orientation=@SeparatorOrientation.Horizontal />
+  <ScrollArea class="h-16"><p>One</p><p>Two</p><p>Three</p><p>Four</p></ScrollArea>
+
+  <Table>
+    <TableCaption>Orders</TableCaption>
+    <TableHeader><TableRow><TableHead>Name</TableHead></TableRow></TableHeader>
+    <TableBody><TableRow><TableCell>Ada</TableCell></TableRow></TableBody>
+    <TableFooter><TableRow><TableCell>1 order</TableCell></TableRow></TableFooter>
+  </Table>
+
+  <Pagination><PaginationContent><PaginationItem><PaginationLink href="?page=1" active=@true>1</PaginationLink></PaginationItem></PaginationContent></Pagination>
+
+  <Tabs id="views" labels=@["List", "Board"] state=@this.tabs><p id="view">@(this.tabs.value.selected == 0 ? "A list" : "A board")</p></Tabs>
+
+  <Slider state=@this.volume aria-label="Volume" />
+  <output id="volume">@this.volume.value.value</output>
+  <Progress value=@this.volume.value.value />
+
+  <Select id="size" options=@["Small", "Large"] state=@this.size placeholder="Size" />
+  <Combobox id="city" state=@this.city placeholder="City" />
+  <Command id="commands" state=@this.commands onSelect=@this.run />
+  <output id="ran">@this.ran.value</output>
+  <DatePicker id="day" state=@this.day />
+  <DataTable columns=@["Name", "City"] rows=@[["Ada", "London"], ["Grace", "New York"], ["Edsger", "Rotterdam"]] state=@this.table />
+
+  <Button id="toast" @onclick=@(() => this.toasts.update(toasts => toasts.show("Saved", "Order 1")))>Show a toast</Button>
+  <Toaster toasts=@this.toasts />
+</main>
+
+@code {
+    private State<bool> bold = State.of(false);
+    private State<TabsState> tabs = State.of(new TabsState(2));
+    private State<SliderState> volume = State.of(new SliderState(0, 100, 40, 10));
+    private State<SelectState> size = State.of(new SelectState(2));
+    private State<ComboboxState> city = State.of(new ComboboxState(["London", "New York", "Rotterdam"]));
+    private State<CommandState> commands = State.of(new CommandState(["Print", "Archive"]));
+    private State<string> ran = State.of("");
+    private State<DatePickerState> day = State.of(new DatePickerState(new Date(2026, 12, 24)));
+    private State<DataTableState> table = State.of(new DataTableState(3, 2));
+    private State<Toasts> toasts = State.of(new Toasts());
+
+    private void run(string command) => this.ran.set(command);
+}

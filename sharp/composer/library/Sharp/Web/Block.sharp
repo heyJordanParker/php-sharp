@@ -11,5 +11,5 @@ internal final class Block
 
     internal Block(private PagePart scope, private int place) {}
 
-    internal void show(Function<void(PagePart) uses none> draw) => this.scope.replace(this.place, this.shown, draw);
+    internal void show(Function<void(PagePart) uses Clock, Console, Dom, Random> draw) => this.scope.replace(this.place, this.shown, draw);
 }

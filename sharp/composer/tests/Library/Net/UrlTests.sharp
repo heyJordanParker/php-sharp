@@ -50,6 +50,17 @@ public final class UrlTests
     }
 
     [Test]
+    public void parseReferenceReadsALinkOfTheSameSiteAndRefusesOneThatLeadsElsewhere()
+    {
+        for (const text of ["/", "/orders/7?sort=price#total", "?page=2", "#top", UrlTests.FULL]) {
+            Expect.that(Url.parseReference(text).unwrap().toString() == text);
+        }
+        for (const text of ["//example.com", "/\\example.com", "/\t/example.com", "orders", "javascript:x()"]) {
+            Expect.that(Url.parseReference(text).ok() == null);
+        }
+    }
+
+    [Test]
     public void queryValuesAreReadAndAUrlIsBuiltFromItsParts()
     {
         Map<int|string, Any?> nested = ["a": "1", "b": ["2", "3"]];

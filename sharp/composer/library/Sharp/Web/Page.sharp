@@ -16,7 +16,7 @@ public final synchronized class Page
     private string commands = "";
     private int made = 0;
     private Map<int, Reaction> reactions = [:];
-    private Map<int, Map<string, Function<ElementAttribute?() uses none>>> handlers = [:];
+    private Map<int, Map<string, Function<ElementAttribute?() uses Clock, Console, Dom, Random>>> handlers = [:];
     private List<Function<Async<void>(Dom) uses Clock, Console, Dom, Random>> waiting = [];
     private List<Call> calls = [];
 
@@ -46,10 +46,15 @@ public final synchronized class Page
         return commands;
     }
 
-    // Asks the browser at once, which does what was said before it answers.
-    internal string ask(string question) => Internal.askPage(`${this.take()}\u{1}${question}`);
+    // Asks the browser at once. The page shows every change made so far before it answers.
+    internal string ask(string question)
+    {
+        this.settle();
 
-    internal int react(Function<void() uses none> body)
+        return Internal.askPage(`${this.take()}\u{1}${question}`);
+    }
+
+    internal int react(Function<void() uses Clock, Console, Dom, Random> body)
     {
         const reaction = new Reaction(this.next(), body);
         this.reactions[reaction.number] = reaction;
@@ -75,9 +80,9 @@ public final synchronized class Page
         }
     }
 
-    internal void listen(int element, string name, Function<ElementAttribute?() uses none> handler)
+    internal void listen(int element, string name, Function<ElementAttribute?() uses Clock, Console, Dom, Random> handler)
     {
-        Map<string, Function<ElementAttribute?() uses none>> known = this.handlers.get(element) ?? [:];
+        Map<string, Function<ElementAttribute?() uses Clock, Console, Dom, Random>> known = this.handlers.get(element) ?? [:];
         if (!known.has(name)) {
             this.say("e", [element, name]);
         }

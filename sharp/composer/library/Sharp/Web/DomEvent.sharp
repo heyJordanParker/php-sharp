@@ -11,10 +11,12 @@ public final class DomEvent
         public DomElement element { get; },
         public string value { get; },
         public bool checked { get; },
-        public string key { get; } = "",
+        public string text { get; } = "",
     ) {}
 
     public Dom dom => this.element.dom;
+
+    public DomKey key => DomKey.tryFrom(this.text) ?? DomKey.Other;
 
     public void preventDefault()
     {

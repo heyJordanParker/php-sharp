@@ -40,6 +40,9 @@ public synchronized class TestBrowser<TFront : Object>
         }
         await this.ask("Page.navigate", ["url": `${BrowserMessage.SITE}${path}`]);
         await this.until("document.readyState === 'complete'", `${path} to load`);
+        // A module is ready once its program runs, so the first click finds its handler.
+        await this.evaluate("Promise.all([...document.querySelectorAll('script[type=module][src]')]"
+            + ".map(script => import(script.src))).then(() => '')");
         this.check();
     }
 
@@ -124,7 +127,13 @@ public synchronized class TestBrowser<TFront : Object>
     public async void press(string key)
     {
         for (const type of ["keyDown", "keyUp"]) {
-            await this.ask("Input.dispatchKeyEvent", ["type": type, "key": key, "code": key]);
+            await this.ask("Input.dispatchKeyEvent", [
+                "type": type,
+                "key": key,
+                "code": key == " " ? "Space" : key,
+                "windowsVirtualKeyCode": BrowserMessage.keyCode(key),
+                "text": type == "keyUp" ? "" : key == "Enter" ? "\r" : key.length() == 1 ? key : "",
+            ]);
         }
         this.check();
     }

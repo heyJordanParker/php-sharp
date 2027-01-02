@@ -27,6 +27,25 @@ internal static class BrowserMessage
     internal static Map<string, Any?> fields(Any? message, string name) =>
         BrowserMessage.field(message, name) is Map<string, Any?> fields ? fields : [:];
 
+    // The number Chrome knows a key by. It presses a button or moves the focus only for a key that has one.
+    internal static int keyCode(string key) => match (key) {
+        "Backspace" => 8,
+        "Tab" => 9,
+        "Enter" => 13,
+        "Escape" => 27,
+        " " => 32,
+        "PageUp" => 33,
+        "PageDown" => 34,
+        "End" => 35,
+        "Home" => 36,
+        "ArrowLeft" => 37,
+        "ArrowUp" => 38,
+        "ArrowRight" => 39,
+        "ArrowDown" => 40,
+        "Delete" => 46,
+        default => 0,
+    };
+
     internal static string kind(string path) => match (path.split(".").last()) {
         "js" => "text/javascript",
         "wasm" => "application/wasm",

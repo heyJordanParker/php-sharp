@@ -14,6 +14,8 @@ use mago_database::markup;
 use sha2::Digest;
 use sha2::Sha256;
 
+use crate::commands::prerender;
+
 /// The program's own project.
 pub const FOLDER: &str = ".sharp/browser";
 
@@ -53,7 +55,7 @@ impl Class {
 pub fn compile(root: &Path, runtime: impl FnOnce() -> Result<PathBuf, String>) -> Result<(), String> {
     let mut classes = BTreeMap::new();
     let app = root.join("app");
-    if !app.is_dir() {
+    if !app.is_dir() || root.ends_with(prerender::FOLDER) {
         return Ok(());
     }
     let namespace = namespace(root)?;
@@ -117,7 +119,7 @@ pub fn compile(root: &Path, runtime: impl FnOnce() -> Result<PathBuf, String>) -
 }
 
 /// The namespace `sharp.toml` gives the folder `app/`.
-fn namespace(root: &Path) -> Result<String, String> {
+pub(super) fn namespace(root: &Path) -> Result<String, String> {
     let settings = mago_database::workspace::settings(root)
         .map_err(|error| format!("error: {}: {error}", mago_database::project::FILE))?;
     let named = settings.as_ref().and_then(|settings| {
@@ -249,7 +251,7 @@ public class BrowserTab
     [Export("turn")]
     public static string turn() => BrowserTab.tab().turn();
 
-    private static Map<string, Function<void(PagePart, string, List<string>) uses none>> views() => [
+    private static Map<string, Function<void(PagePart, string, List<string>) uses Clock, Console, Dom, Random>> views() => [
 {entries}    ];
 
     private static Client tab() => BrowserTab.client ?? throw new InvalidOperationException("The page is not open.");
@@ -270,7 +272,7 @@ fn module(namespace: &str) -> String {
 }
 
 /// Writes `files` into `folder`, and removes each other file of an earlier program.
-fn write(folder: &Path, files: &BTreeMap<PathBuf, String>) -> std::io::Result<()> {
+pub(super) fn write(folder: &Path, files: &BTreeMap<PathBuf, String>) -> std::io::Result<()> {
     let app = folder.join("app");
     if app.is_dir() {
         std::fs::remove_dir_all(&app)?;
@@ -284,8 +286,8 @@ fn write(folder: &Path, files: &BTreeMap<PathBuf, String>) -> std::io::Result<()
     Ok(())
 }
 
-/// Runs this `sharp` on the program's project.
-fn sharp(folder: &Path, arguments: &[&str]) -> Result<(), String> {
+/// Runs this `sharp` on the project in `folder`, which a build made.
+pub(super) fn sharp(folder: &Path, arguments: &[&str]) -> Result<(), String> {
     let output = std::env::current_exe()
         .and_then(|sharp| {
             Command::new(sharp)
@@ -294,7 +296,7 @@ fn sharp(folder: &Path, arguments: &[&str]) -> Result<(), String> {
                 .current_dir(folder)
                 .output()
         })
-        .map_err(|error| format!("error: sharp can't start for {FOLDER}: {error}."))?;
+        .map_err(|error| format!("error: sharp can't start for {}: {error}.", folder.display()))?;
     if output.status.success() {
         return Ok(());
     }
@@ -302,7 +304,7 @@ fn sharp(folder: &Path, arguments: &[&str]) -> Result<(), String> {
     let said = String::from_utf8_lossy(&said);
     let said: Vec<&str> = said.lines().filter(|line| !line.trim_start().starts_with("INFO")).collect();
 
-    Err(format!("error: the program of the pages, {FOLDER}, can't be compiled:\n{}", said.join("\n").trim()))
+    Err(format!("error: {} can't be compiled:\n{}", folder.display(), said.join("\n").trim()))
 }
 
 /// The script without what only its readers need: its comments and the spaces its lines start with.
@@ -324,7 +326,7 @@ fn bare(script: &str) -> String {
 }
 
 /// The digest of everything the program is made of, `sharp` included.
-fn key(files: &BTreeMap<PathBuf, String>) -> String {
+pub(super) fn key(files: &BTreeMap<PathBuf, String>) -> String {
     let mut digest = Sha256::new();
     digest.update(crate::consts::BUILD_ID);
     digest.update(DRAW);

@@ -5,7 +5,7 @@ internal final class Reaction
 {
     internal Reaction(
         internal int number { get; },
-        private Function<void() uses none> body { get; },
+        private Function<void() uses Clock, Console, Dom, Random> body { get; },
     ) {}
 
     internal void run()

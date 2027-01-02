@@ -1,0 +1,21 @@
+namespace Sharp.Web;
+
+// A key that moves through a page, by the name a browser gives it. `Other` is every key that writes, and the rest.
+public enum DomKey : string
+{
+    case ArrowDown = "ArrowDown";
+    case ArrowLeft = "ArrowLeft";
+    case ArrowRight = "ArrowRight";
+    case ArrowUp = "ArrowUp";
+    case Backspace = "Backspace";
+    case Delete = "Delete";
+    case End = "End";
+    case Enter = "Enter";
+    case Escape = "Escape";
+    case Home = "Home";
+    case PageDown = "PageDown";
+    case PageUp = "PageUp";
+    case Space = " ";
+    case Tab = "Tab";
+    case Other = "";
+}

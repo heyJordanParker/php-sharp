@@ -14,7 +14,7 @@ public final class Html
     ) {}
 
     // Markup the browser draws, as the content a component is given. `place` tells it from the other content of its view.
-    public static Html drawn(int place, Function<void(PagePart) uses none> draw) =>
+    public static Html drawn(int place, Function<void(PagePart) uses Clock, Console, Dom, Random> draw) =>
         new Html(new Empty(), new HtmlDrawing(place, draw));
 
     public string markup => this.node.html();

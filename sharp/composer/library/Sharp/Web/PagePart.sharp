@@ -19,12 +19,12 @@ public final class PagePart
 
     private int number;
 
-    internal PagePart(private Page page, private Dom dom)
+    internal PagePart(private Page page, public Dom dom { get; })
     {
         this.number = page.next();
     }
 
-    public static Function<void(PagePart) uses none> all(List<Function<void(PagePart) uses none>> parts) => (PagePart scope) => {
+    public static Function<void(PagePart) uses Clock, Console, Dom, Random> all(List<Function<void(PagePart) uses Clock, Console, Dom, Random>> parts) => (PagePart scope) => {
         for (const part of parts) {
             part(scope);
         }
@@ -46,10 +46,10 @@ public final class PagePart
 
     public void close() => this.page.say("c", []);
 
-    public void attribute(Function<ElementAttribute() uses none> attribute) =>
+    public void attribute(Function<ElementAttribute() uses Clock, Console, Dom, Random> attribute) =>
         this.attributes(() => [attribute()]);
 
-    public void attributes(Function<List<ElementAttribute>() uses none> attributes)
+    public void attributes(Function<List<ElementAttribute>() uses Clock, Console, Dom, Random> attributes)
     {
         const element = this.element;
         const shown = new State<List<ElementAttribute>>([]);
@@ -63,7 +63,7 @@ public final class PagePart
         });
     }
 
-    public void print(Function<string|int|float|Html() uses none> value, bool alone)
+    public void print(Function<string|int|float|Html() uses Clock, Console, Dom, Random> value, bool alone)
     {
         const place = this.page.next();
         const shown = new Shown();
@@ -83,7 +83,7 @@ public final class PagePart
         });
     }
 
-    public void branch(Function<Branch() uses none> pick)
+    public void branch(Function<Branch() uses Clock, Console, Dom, Random> pick)
     {
         const place = this.page.next();
         const shown = new Shown();
@@ -102,10 +102,10 @@ public final class PagePart
     // Draws one row for each value, and keeps the row of a value whose key stays: its place follows the list, and a value
     // that changed changes only what reads it.
     public void each<T>(
-        Function<List<T>() uses none> values,
-        Function<string(T) uses none>? key,
+        Function<List<T>() uses Clock, Console, Dom, Random> values,
+        Function<string(T) uses Clock, Console, Dom, Random>? key,
         bool single,
-        Function<void(PagePart, State<T>) uses none> draw,
+        Function<void(PagePart, State<T>) uses Clock, Console, Dom, Random> draw,
     ) {
         const place = this.page.next();
         const rows = new State<Map<string, Row<T>>>([:]);
@@ -135,9 +135,9 @@ public final class PagePart
     }
 
     public void component<T>(
-        Function<T() uses none> make,
-        Function<void(T, PagePart) uses none> draw,
-        Function<void(T, T) uses none> take,
+        Function<T() uses Clock, Console, Dom, Random> make,
+        Function<void(T, PagePart) uses Clock, Console, Dom, Random> draw,
+        Function<void(T, T) uses Clock, Console, Dom, Random> take,
     ) {
         const view = new State<List<T>>([]);
         this.react(() => {
@@ -155,9 +155,9 @@ public final class PagePart
     // draws with what the call threw. The last value stays while a newer call runs.
     public void awaitValue<T>(
         Function<Async<T>(Dom) uses Clock, Console, Dom, Random> call,
-        Function<void(PagePart) uses none> loading,
-        Function<void(PagePart, T) uses none> loaded,
-        Function<void(PagePart, Throwable) uses none> failed,
+        Function<void(PagePart) uses Clock, Console, Dom, Random> loading,
+        Function<void(PagePart, T) uses Clock, Console, Dom, Random> loaded,
+        Function<void(PagePart, Throwable) uses Clock, Console, Dom, Random> failed,
     ) {
         const block = this.block(loading);
         this.awaited(block, call, (T value) => block.show((PagePart scope) => loaded(scope, value)), failed);
@@ -166,9 +166,9 @@ public final class PagePart
     // As `awaitValue`, with the value in a State the view can change, as it does before the server answered.
     public void awaitState<T>(
         Function<Async<T>(Dom) uses Clock, Console, Dom, Random> call,
-        Function<void(PagePart) uses none> loading,
-        Function<void(PagePart, State<T>) uses none> loaded,
-        Function<void(PagePart, Throwable) uses none> failed,
+        Function<void(PagePart) uses Clock, Console, Dom, Random> loading,
+        Function<void(PagePart, State<T>) uses Clock, Console, Dom, Random> loaded,
+        Function<void(PagePart, Throwable) uses Clock, Console, Dom, Random> failed,
     ) {
         const block = this.block(loading);
         const held = new State<List<State<T>>>([]);
@@ -208,7 +208,7 @@ public final class PagePart
     }
 
     // Draws into the block at `place`, in place of what it showed.
-    internal void replace(int place, Shown shown, Function<void(PagePart) uses none> draw)
+    internal void replace(int place, Shown shown, Function<void(PagePart) uses Clock, Console, Dom, Random> draw)
     {
         const old = shown.scope;
         if (old is PagePart gone) {
@@ -224,7 +224,7 @@ public final class PagePart
         shown.scope = scope;
     }
 
-    private Block block(Function<void(PagePart) uses none> first)
+    private Block block(Function<void(PagePart) uses Clock, Console, Dom, Random> first)
     {
         const block = new Block(this, this.page.next());
         block.show(first);
@@ -235,8 +235,8 @@ public final class PagePart
     private void awaited<T>(
         Block block,
         Function<Async<T>(Dom) uses Clock, Console, Dom, Random> call,
-        Function<void(T) uses none> loaded,
-        Function<void(PagePart, Throwable) uses none> failed,
+        Function<void(T) uses Clock, Console, Dom, Random> loaded,
+        Function<void(PagePart, Throwable) uses Clock, Console, Dom, Random> failed,
     ) {
         this.react(() => {
             block.turn++;
@@ -278,7 +278,7 @@ public final class PagePart
         int element,
         ElementAttribute? before,
         ElementAttribute now,
-        Function<ElementAttribute?() uses none> read,
+        Function<ElementAttribute?() uses Clock, Console, Dom, Random> read,
     ) {
         for (const attach of now.attaches) {
             if (before is null) {
@@ -313,7 +313,7 @@ public final class PagePart
         List<T> now,
         List<string> keys,
         bool single,
-        Function<void(PagePart, State<T>) uses none> draw,
+        Function<void(PagePart, State<T>) uses Clock, Console, Dom, Random> draw,
     ) {
         const kept = keys.toSet();
         for (const [name, row] of before) {
@@ -348,7 +348,7 @@ public final class PagePart
         return after;
     }
 
-    private Row<T> row<T>(T value, int place, bool single, Function<void(PagePart, State<T>) uses none> draw)
+    private Row<T> row<T>(T value, int place, bool single, Function<void(PagePart, State<T>) uses Clock, Console, Dom, Random> draw)
     {
         const scope = this.within();
         const held = new State<T>(value);
@@ -379,13 +379,13 @@ public final class PagePart
         this.inner.remove(scope.number);
     }
 
-    private void react(Function<void() uses none> body)
+    private void react(Function<void() uses Clock, Console, Dom, Random> body)
     {
         this.reactions.add(this.page.react(body));
     }
 
     // Runs `body` with no read of it counted for the part that runs now: what it draws has parts of its own.
-    private void unread(Function<void() uses none> body)
+    private void unread(Function<void() uses Clock, Console, Dom, Random> body)
     {
         const outer = Signal.reading(0);
         try {

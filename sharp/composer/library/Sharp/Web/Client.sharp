@@ -14,7 +14,7 @@ public final synchronized class Client
     ) {}
 
     // Draws an island, or takes the one the server sent.
-    public string start(string island, Function<void(PagePart) uses none> draw)
+    public string start(string island, Function<void(PagePart) uses Clock, Console, Dom, Random> draw)
     {
         this.islands.get(island)?.end();
         const scope = new PagePart(this.page, this.dom);

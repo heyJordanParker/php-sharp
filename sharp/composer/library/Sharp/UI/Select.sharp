@@ -1,5 +1,7 @@
 namespace Sharp.UI;
 
+import Sharp.Web.DomKey;
+
 public struct Select
 {
     public Select(
@@ -23,20 +25,26 @@ public struct Select
     public Select pick(int option) =>
         option >= 0 && option < this.count ? new Select(this.count, option, false, option) : this;
 
-    public Select press(string key)
+    public Select press(DomKey key)
     {
         if (!this.open) {
-            return key == "Enter" || key == " " || key == "ArrowDown" || key == "ArrowUp" ? this.show() : this;
+            return match (key) {
+                DomKey.Enter or DomKey.Space or DomKey.ArrowDown or DomKey.ArrowUp => this.show(),
+                DomKey.ArrowLeft or DomKey.ArrowRight or DomKey.Backspace or DomKey.Delete or DomKey.End
+                    or DomKey.Escape or DomKey.Home or DomKey.PageDown or DomKey.PageUp or DomKey.Tab
+                    or DomKey.Other => this,
+            };
         }
 
         return match (key) {
-            "ArrowDown" => this.highlight(this.active + 1),
-            "ArrowUp" => this.highlight(this.active - 1),
-            "Home" => this.highlight(0),
-            "End" => this.highlight(this.count - 1),
-            "Enter" or " " => this.pick(this.active),
-            "Escape" or "Tab" => this.close(),
-            default => this,
+            DomKey.ArrowDown => this.highlight(this.active + 1),
+            DomKey.ArrowUp => this.highlight(this.active - 1),
+            DomKey.Home => this.highlight(0),
+            DomKey.End => this.highlight(this.count - 1),
+            DomKey.Enter or DomKey.Space => this.pick(this.active),
+            DomKey.Escape or DomKey.Tab => this.close(),
+            DomKey.ArrowLeft or DomKey.ArrowRight or DomKey.Backspace or DomKey.Delete or DomKey.PageDown
+                or DomKey.PageUp or DomKey.Other => this,
         };
     }
 

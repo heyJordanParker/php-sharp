@@ -28,6 +28,22 @@ public struct Url : string
                 "": `\`Url.parse\` reads an absolute URL, such as "https://example.com/path", and "${text}" is not one.`,
             ]));
 
+    // A link as a page writes it: an absolute URL, or a place of the same site from its `/`, `?` or `#`. A browser reads
+    // `//` and `/\` as the start of another site's address.
+    public static Result<Url, ParseError> parseReference(string text)
+    {
+        if (!text.startsWith("/") && !text.startsWith("?") && !text.startsWith("#")) {
+            return Url.parse(text);
+        }
+        const isOwn = !text.startsWith("//") && !text.contains("\\");
+
+        return isOwn && Url.read("http://own" + text) is Url read
+            ? Result.Ok(new Url("", "", null, read.path, read.query, read.fragment))
+            : Result.Err(new ParseError([
+                "": `\`Url.parseReference\` reads a URL, or a path of the same site such as "/orders", and "${text}" is neither.`,
+            ]));
+    }
+
     private static bool runsScript(string scheme)
     {
         const List<string> scripts = ["javascript", "data", "vbscript"];
@@ -90,7 +106,9 @@ public struct Url : string
         const query = this.query is string pairs ? "?" + pairs : "";
         const fragment = this.fragment is string anchor ? "#" + anchor : "";
 
-        return `${this.scheme}://${credentials}${this.host}${port}${this.path}${query}${fragment}`;
+        const site = this.scheme == "" ? "" : `${this.scheme}://${credentials}${this.host}${port}`;
+
+        return `${site}${this.path}${query}${fragment}`;
     }
 
     public static string encode(string text) => global.rawurlencode(text);

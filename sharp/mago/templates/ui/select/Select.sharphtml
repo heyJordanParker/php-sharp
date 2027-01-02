@@ -1,4 +1,5 @@
 @import Sharp.UI.Select as SelectState;
+@import Sharp.Web.DomKey;
 <div data-slot="select" class=@`relative w-fit ${this.class}`>
   <button type="button" role="combobox" aria-haspopup="listbox" aria-expanded=@(this.state.value.open ? "true" : "false") aria-controls=@`${this.id}-list` id=@this.id @onclick=@(() => this.state.update(select => select.toggle())) @onkeydown=@this.press class="flex h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-transparent px-3 py-2 text-sm whitespace-nowrap shadow-xs transition-[color,box-shadow] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50">
     <span>@this.label()</span>
@@ -24,7 +25,7 @@
 
     private void press(DomEvent pressed)
     {
-        if (pressed.key != "Tab") {
+        if (pressed.key != DomKey.Tab) {
             pressed.preventDefault();
         }
         this.state.update(select => select.press(pressed.key));

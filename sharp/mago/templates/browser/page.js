@@ -95,17 +95,22 @@ const islands = (root) =>
 let made = 0;
 const begin = ({ script, start }) => {
   const id = (script.id ||= `island-${++made}`);
-  const draw = () => program.start(id, script.dataset.island, script.textContent);
+  // The place comes first, since a page that asks the browser something draws what it said before.
+  const draw = (...place) => {
+    view.stand(...place);
+    view.run(program.start(id, script.dataset.island, script.textContent));
+  };
   if (!start) {
     const given = [document, document.documentElement];
     try {
-      return view.run(draw(), ...given, document.body.firstElementChild !== script);
+      // The script of a page the server sent no HTML of stands in its head.
+      return draw(...given, document.body.contains(script) && document.body.firstElementChild !== script);
     } catch (error) {
       if (!(error instanceof Mismatch)) throw error;
     }
     document.head.replaceChildren();
     document.body.replaceChildren(script);
-    return view.run(draw(), ...given, false);
+    return draw(...given, false);
   }
   const parent = script.parentNode;
   for (let node = start; node !== script; node = node.nextSibling) {
@@ -127,11 +132,11 @@ const begin = ({ script, start }) => {
   }
   const sent = start.nextSibling !== script;
   try {
-    view.run(draw(), parent, sent ? start.nextSibling : script, sent);
+    draw(parent, sent ? start.nextSibling : script, sent);
   } catch (error) {
     if (!(error instanceof Mismatch)) throw error;
     while (start.nextSibling !== script) start.nextSibling.remove();
-    view.run(draw(), parent, script, false);
+    draw(parent, script, false);
   }
 };
 const beginAll = (all) => all.forEach((island) => after(() => (begin(island), '')));

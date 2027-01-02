@@ -1,6 +1,8 @@
-<a data-slot="breadcrumb-link" class=@`transition-colors hover:text-foreground ${this.class}` @attributes>@this.content</a>
+@import Sharp.Net.Url;
+<a data-slot="breadcrumb-link" href=@Url.parseReference(this.href).unwrap() class=@`transition-colors hover:text-foreground ${this.class}` @attributes>@this.content</a>
 
 @code {
+    [Parameter] public string href { get; init; }
     [Parameter] public string class { get; init; } = "";
     [Parameter] public Html content { get; init; }
 }

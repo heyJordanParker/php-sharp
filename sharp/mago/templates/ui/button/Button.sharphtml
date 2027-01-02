@@ -1,5 +1,5 @@
 @if (this.href is string address) {
-  <a data-slot="button" href=@Url.parse(address).unwrap() class=@this.look() @attributes>@this.content</a>
+  <a data-slot="button" href=@Url.parseReference(address).unwrap() class=@this.look() @attributes>@this.content</a>
 } else {
   <button data-slot="button" type=@this.type class=@this.look() @attributes>@this.content</button>
 }

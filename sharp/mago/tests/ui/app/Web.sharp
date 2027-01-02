@@ -1,0 +1,20 @@
+namespace App;
+
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.RoutePath;
+import Sharp.Net.Routes;
+
+public class Web
+{
+    private static RoutePath<GalleryRoute> gallery { get; } = new RoutePath<GalleryRoute>("/");
+
+    private static RoutePath<GalleryRoute> address { get; } = new RoutePath<GalleryRoute>("/address");
+
+    public void main(HttpContext context)
+    {
+        new Routes(context)
+            .get(Web.gallery, (HttpContext c, GalleryRoute route) => HttpResponse.html(new GalleryPage()))
+            .get(Web.address, (HttpContext c, GalleryRoute route) => HttpResponse.html(new AddressPage()));
+    }
+}

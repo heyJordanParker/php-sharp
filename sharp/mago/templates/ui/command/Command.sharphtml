@@ -1,4 +1,5 @@
 @import Sharp.UI.Command as CommandState;
+@import Sharp.Web.DomKey;
 <div data-slot="command" class=@`flex size-full flex-col overflow-hidden rounded-md bg-popover text-popover-foreground ${this.class}`>
   <input role="combobox" autocomplete="off" aria-expanded="true" aria-controls=@`${this.id}-list` placeholder=@this.placeholder value=@this.state.value.query @oninput=@((DomEvent e) => this.state.update(command => command.type(e.value))) @onkeydown=@this.press class="flex h-10 w-full border-b bg-transparent px-3 py-3 text-sm outline-hidden placeholder:text-muted-foreground" />
   <div role="listbox" id=@`${this.id}-list` class="max-h-72 overflow-y-auto p-1">
@@ -21,7 +22,7 @@
 
     private void press(DomEvent pressed)
     {
-        if (pressed.key == "Enter" && this.state.value.current() is string item) {
+        if (pressed.key == DomKey.Enter && this.state.value.current() is string item) {
             this.onSelect(item);
         }
         this.state.update(command => command.press(pressed.key));

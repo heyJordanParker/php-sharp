@@ -6,6 +6,6 @@ public final class Branch
     public Branch(
         public int place { get; },
         public bool names { get; },
-        public Function<void(PagePart) uses none> draw { get; },
+        public Function<void(PagePart) uses Clock, Console, Dom, Random> draw { get; },
     ) {}
 }

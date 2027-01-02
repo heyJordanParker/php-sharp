@@ -1,5 +1,7 @@
 namespace Sharp.UI;
 
+import Sharp.Web.DomKey;
+
 public struct Combobox
 {
     public Combobox(
@@ -26,14 +28,15 @@ public struct Combobox
 
     public Combobox pick(string option) => new Combobox(this.options, option, option, false, 0);
 
-    public Combobox press(string key) => match (key) {
-        "ArrowDown" => this.open ? this.highlight(this.active + 1) : this.show(),
-        "ArrowUp" => this.highlight(this.active - 1),
-        "Home" => this.highlight(0),
-        "End" => this.highlight(this.matches().count() - 1),
-        "Enter" => this.open && this.matches().getOrNull(this.active) is string option ? this.pick(option) : this,
-        "Escape" or "Tab" => this.close(),
-        default => this,
+    public Combobox press(DomKey key) => match (key) {
+        DomKey.ArrowDown => this.open ? this.highlight(this.active + 1) : this.show(),
+        DomKey.ArrowUp => this.highlight(this.active - 1),
+        DomKey.Home => this.highlight(0),
+        DomKey.End => this.highlight(this.matches().count() - 1),
+        DomKey.Enter => this.open && this.matches().getOrNull(this.active) is string option ? this.pick(option) : this,
+        DomKey.Escape or DomKey.Tab => this.close(),
+        DomKey.ArrowLeft or DomKey.ArrowRight or DomKey.Backspace or DomKey.Delete or DomKey.PageDown
+            or DomKey.PageUp or DomKey.Space or DomKey.Other => this,
     };
 
     law aPickCloses(Combobox box, string option) => !box.pick(option).open;

@@ -72,6 +72,8 @@ pub struct Lowered {
     pub errors: Vec<LoweringError>,
     /// What the browser goes on with, or none for a view that is done once it is sent.
     pub island: Option<Island>,
+    /// Whether `sharp build` writes the page once.
+    pub prerender: bool,
 }
 
 /// A view that does something in the browser.
@@ -126,18 +128,25 @@ fn lower_to(source: &[u8], class_name: &str, namespace: Option<&str>, browser: b
         segments: Vec::new(),
         errors: Vec::new(),
         lists: 0,
-        flags: Flags { ssr: true, csr: true },
+        flags: Flags { ssr: true, csr: true, prerender: false },
         browser,
         rows: Vec::new(),
         reads_parameters: false,
         bare: false,
+        names_page: false,
         island: None,
         code: None,
     };
 
     emitter.file(class_name, namespace, &nodes, &parser.problems);
 
-    Lowered { text: emitter.text, segments: emitter.segments, errors: emitter.errors, island: emitter.island }
+    Lowered {
+        text: emitter.text,
+        segments: emitter.segments,
+        errors: emitter.errors,
+        island: emitter.island,
+        prerender: emitter.flags.prerender,
+    }
 }
 
 type Range = (usize, usize);
@@ -875,6 +884,8 @@ struct Emitter<'source> {
     reads_parameters: bool,
     /// Whether an attribute is written as one value, and not as one of a list's.
     bare: bool,
+    /// Whether the markup names `dom`, the page's own, which a page the server never draws may.
+    names_page: bool,
     island: Option<Island>,
     /// The `@code` block.
     code: Option<Range>,
@@ -886,7 +897,6 @@ const IMPORTS: &[(&str, &str)] = &[
     ("Sharp.Text.Component", "Component"),
     ("Sharp.Text.Html", "Html"),
     ("Sharp.Text.View", "View"),
-    ("Sharp.Dom", "ViewDom"),
     ("Sharp.Encoding.Json", "ViewJson"),
     ("Sharp.Web.ElementAttribute", "ViewAttribute"),
     ("Sharp.Web.Await", "ViewAwait"),
@@ -908,6 +918,26 @@ const NAMES: &[&str] = &["Computed", "DomElement", "DomEvent", "State"];
 struct Flags {
     ssr: bool,
     csr: bool,
+    prerender: bool,
+}
+
+impl Flags {
+    /// The flag `member` sets, as `public const bool ssr = false;` does.
+    fn named_by(&mut self, member: &[u8]) -> Option<(&mut bool, bool)> {
+        let text = String::from_utf8_lossy(member);
+        let words: Vec<&str> = text.trim_end_matches(';').split_whitespace().collect();
+        let [.., "public", "const", "bool", name, "=", value @ ("true" | "false")] = words[..] else {
+            return None;
+        };
+        let flag = match name {
+            "ssr" => &mut self.ssr,
+            "csr" => &mut self.csr,
+            "prerender" => &mut self.prerender,
+            _ => return None,
+        };
+
+        Some((flag, value == "true"))
+    }
 }
 
 struct Parameter {
@@ -995,16 +1025,22 @@ impl Emitter<'_> {
         let mut parameters = Vec::new();
         let mut mounts = false;
         if let Some((start, end)) = code {
-            self.flags = Flags {
-                ssr: !states(&self.source[start..end], "ssr", "false"),
-                csr: !states(&self.source[start..end], "csr", "false"),
-            };
+            self.members(start, end, &mut parameters);
             mounts = writes_name(&self.source[start..end], b"onMount");
             if mounts && !self.flags.csr {
                 self.error(start, NO_CLIENT.replace("{name}", "onMount"));
             }
-            self.members(start, end, &mut parameters);
+            if self.flags.prerender
+                && let Some(parameter) = parameters.first()
+            {
+                let (from, to) = parameter_name(self.source, parameter);
+                let name = String::from_utf8_lossy(&self.source[from..to]).into_owned();
+                self.error(from, ONE_PAGE.replace("{name}", &name));
+            }
         }
+        let (start, end) = code.unwrap_or_default();
+        let markup = [&self.source[..start], &self.source[end..]];
+        self.names_page = !self.flags.ssr && markup.iter().any(|part| writes_name(part, b"dom"));
         let mut passed = Vec::new();
         passed_elements(self.source, nodes, &mut passed);
         self.constructor(class_name, &parameters, &passed);
@@ -1042,7 +1078,8 @@ impl Emitter<'_> {
             if !self.flags.ssr {
                 self.scaffold(0, "new ViewEmpty()");
                 self.island_end(nodes, &parameters);
-                self.scaffold(0, ";\n\n    public ViewNode draw() => ");
+                let takes = if self.names_page { "Dom dom" } else { "" };
+                self.scaffold(0, &format!(";\n\n    public ViewNode draw({takes}) => "));
             }
         }
         if mounts {
@@ -1156,7 +1193,8 @@ impl Emitter<'_> {
         self.scaffold(0, &format!(", this.props, [{}], {whole})", contents.join(", ")));
     }
 
-    /// Copies the members of the `@code` block, and sets aside each `[Parameter]` property for the constructor.
+    /// Copies the members of the `@code` block, and sets aside each `[Parameter]` property for the constructor, and each
+    /// constant that says where the page runs.
     fn members(&mut self, start: usize, end: usize, parameters: &mut Vec<Parameter>) {
         let mut index = start;
 
@@ -1185,6 +1223,8 @@ impl Emitter<'_> {
                     );
                 }
                 parameters.push(Parameter { declaration: (begin, declaration_end), default });
+            } else if let Some((flag, value)) = self.flags.named_by(&self.source[index..member_end]) {
+                *flag = value;
             } else {
                 self.scaffold(index, "    ");
                 self.copy(index, member_end);
@@ -1381,10 +1421,8 @@ impl Emitter<'_> {
                 self.scaffold(*at, "})");
             }
             Node::Await { at, name, state, call, loaded, loading, failed: (exception, failed) } => {
-                self.scaffold(
-                    *at,
-                    if *state { "ViewAwait.state((ViewDom dom) => " } else { "ViewAwait.value((ViewDom dom) => " },
-                );
+                let (method, page) = (if *state { "state" } else { "value" }, self.page());
+                self.scaffold(*at, &format!("ViewAwait.{method}({page} => "));
                 self.copy(call.0, call.1);
                 self.scaffold(*at, ", ");
                 self.nodes(*at, loading);
@@ -1629,13 +1667,19 @@ impl Emitter<'_> {
         (false, false)
     }
 
+    /// What a function that is given the page calls it. Code around it may already name it `dom`.
+    const fn page(&self) -> &'static str {
+        if self.names_page { "given" } else { "dom" }
+    }
+
     /// `onMount` as the function the library calls, whatever it takes and gives.
     fn mount(&self) -> String {
         let (takes, waits) = self.member_shape(b"onMount");
 
-        let call = format!("this.onMount({})", if takes { "dom" } else { "" });
+        let page = self.page();
+        let call = format!("this.onMount({})", if takes { page } else { "" });
 
-        if waits { format!("(ViewDom dom) => {call}") } else { format!("async (ViewDom dom) => {call}") }
+        if waits { format!("{page} => {call}") } else { format!("async {page} => {call}") }
     }
 
     fn html_attribute(&mut self, element: &str, attribute: &Attr) {
@@ -1870,14 +1914,6 @@ fn declared_at(member: &[u8], name: &[u8]) -> Option<usize> {
     None
 }
 
-/// Whether the members `code` holds state the page's `const bool name = value;`.
-fn states(code: &[u8], name: &str, value: &str) -> bool {
-    String::from_utf8_lossy(code).split(';').any(|member| {
-        let words: Vec<&str> = member.split_whitespace().collect();
-        words.ends_with(&["const", "bool", name, "=", value])
-    })
-}
-
 /// The one HTML element each value of a loop shows as, when it is one a browser lays out with no regard to the space
 /// beside it. Such an element marks its own place in the page, so that space goes.
 fn row_element<'nodes>(source: &[u8], body: &'nodes [Node]) -> Option<&'nodes Node> {
@@ -1962,6 +1998,9 @@ fn named_loop(source: &[u8], header: Range) -> Option<(Range, Range)> {
 
     Some(((start, end), (header.0 + of + 3, header.1)))
 }
+
+const ONE_PAGE: &str =
+    "`prerender = true` has `sharp build` write this page once, so nothing gives it `{name}`: delete one of the two.";
 
 const NO_CLIENT: &str = "`csr = false` sends this page with no code, so `{name}` never runs: delete one of the two.";
 

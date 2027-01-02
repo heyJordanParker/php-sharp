@@ -97,5 +97,6 @@ public final class RoutesTests
         Expect.that(posts.path(new SlugRoute(null, null)) == "/posts");
         Expect.that(posts.path(new SlugRoute("a", 2)) == "/posts/a/2");
         Expect.that(docs.path(new DocsRoute("a/b/c")) == "/docs/a/b/c");
+        Expect.that(posts.url(new SlugRoute("a", 2)).toString() == "/posts/a/2");
     }
 }

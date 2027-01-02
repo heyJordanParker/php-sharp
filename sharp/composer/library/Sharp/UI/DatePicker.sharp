@@ -1,6 +1,7 @@
 namespace Sharp.UI;
 
 import Sharp.Time.Date;
+import Sharp.Web.DomKey;
 
 public struct DatePicker
 {
@@ -20,16 +21,16 @@ public struct DatePicker
 
     public DatePicker turn(int months) => new DatePicker(this.active.plusMonths(months), this.selected, this.open);
 
-    public DatePicker press(string key) => match (key) {
-        "ArrowRight" => this.move(1),
-        "ArrowLeft" => this.move(-1),
-        "ArrowDown" => this.move(7),
-        "ArrowUp" => this.move(-7),
-        "PageDown" => this.turn(1),
-        "PageUp" => this.turn(-1),
-        "Enter" or " " => this.pick(this.active),
-        "Escape" => this.close(),
-        default => this,
+    public DatePicker press(DomKey key) => match (key) {
+        DomKey.ArrowRight => this.move(1),
+        DomKey.ArrowLeft => this.move(-1),
+        DomKey.ArrowDown => this.move(7),
+        DomKey.ArrowUp => this.move(-7),
+        DomKey.PageDown => this.turn(1),
+        DomKey.PageUp => this.turn(-1),
+        DomKey.Enter or DomKey.Space => this.pick(this.active),
+        DomKey.Escape => this.close(),
+        DomKey.Backspace or DomKey.Delete or DomKey.End or DomKey.Home or DomKey.Tab or DomKey.Other => this,
     };
 
     // The weeks of the active month, each from Monday, with the days of the months beside it that fill them.

@@ -136,6 +136,7 @@ impl BuildCommand {
             && let Err(message) = crate::commands::browser::compile(&configuration.source.workspace, || {
                 Install::find().map(|install| install.browser_runtime())
             })
+            .and_then(|()| crate::commands::prerender::write(&configuration.source.workspace))
         {
             eprintln!("{message}");
             server.into_iter().for_each(|kept| kept.0.leak());

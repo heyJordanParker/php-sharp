@@ -60,6 +60,9 @@ impl Emitter<'_> {
             self.scaffold(0, "        this.parameters.changed();\n");
         }
         self.scaffold(0, &format!("    }}\n\n    public void draw(ViewPart {SCOPE})\n    {{\n"));
+        if self.names_page {
+            self.scaffold(0, &format!("const dom = {SCOPE}.dom;\n"));
+        }
         self.reads_parameters = !parameters.is_empty() || passes;
         self.drawn(nodes, SCOPE, false);
         if mounts {
@@ -250,7 +253,7 @@ impl Emitter<'_> {
             Node::For { at, header, body } => self.loop_part(*at, *header, body, scope),
             Node::Await { at, name, state, call, loaded, loading, failed: (exception, failed) } => {
                 self.scaffold(*at, &format!("{scope}.{}(", if *state { "awaitState" } else { "awaitValue" }));
-                self.function_of(*at, "(ViewDom dom)", &[*call], |this| this.copy(call.0, call.1));
+                self.function_of(*at, self.page(), &[*call], |this| this.copy(call.0, call.1));
                 self.scaffold(*at, ", ");
                 self.drawing(*at, loading);
                 for (named, body) in [(Some(*name), loaded), (*exception, failed)] {

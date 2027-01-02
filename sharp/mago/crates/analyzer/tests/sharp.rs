@@ -1214,6 +1214,46 @@ fn a_marked_attribute_on_a_class_or_a_member_counts_it_as_used_and_the_mark_goes
     );
 }
 
+/// Spec section 5: whoever gives a property with a marked attribute its value names the type it takes, as a page that
+/// writes `<Button look=@Look.Small>` does, so that type is used outside its namespace. The type of a property with no
+/// such attribute is not.
+#[test]
+fn the_type_of_a_property_with_a_marked_attribute_is_as_wide_as_the_property() {
+    let marker = (
+        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/DynamicallyAccessed.sharp",
+        include_str!("../../../../composer/library/Sharp/DynamicallyAccessed.sharp"),
+    );
+    let given =
+        "namespace App.Web;\n\nimport Attribute;\n\n[Attribute]\n[DynamicallyAccessed]\npublic class Given\n{\n}\n";
+    let look = "namespace App.Components;\n\npublic enum Look\n{\n    case Small;\n}\n";
+    let room = "namespace App.Components;\n\npublic enum Room\n{\n    case Small;\n}\n";
+    let button = "namespace App.Components;\n\nimport App.Web.Given;\n\npublic class Button\n{\n    [Given]\n    public Look look { get; init; } = Look.Small;\n\n    private Room room { get; } = Room.Small;\n\n    [Given]\n    public bool roomy => this.room == Room.Small;\n}\n";
+
+    assert_eq!(
+        too_wide(&[
+            marker,
+            ("src/App/Web/Given.sharp", given),
+            ("src/App/Components/Look.sharp", look),
+            ("src/App/Components/Room.sharp", room),
+            ("src/App/Components/Button.sharp", button),
+        ]),
+        [
+            "src/App/Components/Room.sharp 3:13 `Room` is public, and nothing outside `App.Components` uses it. | Declare it `internal`, or, when a framework reaches it by name or by reflection, put an attribute whose class is marked `[DynamicallyAccessed]` on it."
+        ]
+    );
+
+    let view = "namespace App.Components;\n\nimport App.Web.Given;\n\n[Given]\npublic class Badge\n{\n    public Look look { get; init; } = Look.Small;\n}\n";
+    assert_eq!(
+        too_wide(&[
+            marker,
+            ("src/App/Web/Given.sharp", given),
+            ("src/App/Components/Look.sharp", look),
+            ("src/App/Components/Badge.sharp", view),
+        ]),
+        Vec::<String>::new()
+    );
+}
+
 /// Spec section 5: a reach the checker can't see counts as a use from outside. A framework that reads a marked
 /// attribute of a class calls every public member the class has, so `handle`, which `Nightly` inherits from `Sweep`, is
 /// not too wide, nor is the `Sweep` it is declared in. A class in a test folder is created by its runner, so it is not

@@ -103,6 +103,9 @@ public final class RoutePath<TRoute : Object> : Endpoint
         return RoutePath<TRoute>.joined(segments) + (query.isEmpty() ? "" : "?" + Url.buildQuery(query));
     }
 
+    // The path as a link, for an attribute that takes one.
+    public Url url(TRoute? route = null) => Url.parseReference(this.path(route)).unwrap();
+
     private static Any? read(Object route, Field field) =>
         Internal.readProperty(route, field.declaringClass, field.name);
 

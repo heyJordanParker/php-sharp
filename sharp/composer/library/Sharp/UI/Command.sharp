@@ -1,5 +1,7 @@
 namespace Sharp.UI;
 
+import Sharp.Web.DomKey;
+
 public struct Command
 {
     public Command(
@@ -18,12 +20,13 @@ public struct Command
     public Command highlight(int item) =>
         item >= 0 && item < this.matches().count() ? new Command(this.items, this.query, item) : this;
 
-    public Command press(string key) => match (key) {
-        "ArrowDown" => this.highlight(this.active + 1),
-        "ArrowUp" => this.highlight(this.active - 1),
-        "Home" => this.highlight(0),
-        "End" => this.highlight(this.matches().count() - 1),
-        default => this,
+    public Command press(DomKey key) => match (key) {
+        DomKey.ArrowDown => this.highlight(this.active + 1),
+        DomKey.ArrowUp => this.highlight(this.active - 1),
+        DomKey.Home => this.highlight(0),
+        DomKey.End => this.highlight(this.matches().count() - 1),
+        DomKey.ArrowLeft or DomKey.ArrowRight or DomKey.Backspace or DomKey.Delete or DomKey.Enter
+            or DomKey.Escape or DomKey.PageDown or DomKey.PageUp or DomKey.Space or DomKey.Tab or DomKey.Other => this,
     };
 
     law typingStartsAtTheTop(Command command, string query) => command.type(query).active == 0;

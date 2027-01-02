@@ -729,6 +729,9 @@ const BUILD_READ: Duration = Duration::from_secs(1);
 /// The project's `public/`, canonical, whose files the server serves as themselves. A project with none serves no file.
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
 
+/// The pages `sharp build` wrote once, `build/pages/` of [`FOLDER`], by the path each answers.
+static PAGES: OnceLock<HashMap<Vec<u8>, PathBuf>> = OnceLock::new();
+
 /// Whether a stop signal arrived, after which each connection ends once its request does.
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
@@ -1682,6 +1685,9 @@ fn file_of(target: &[u8]) -> Option<(PathBuf, &'static str)> {
     let folder = FOLDER.get()?;
     let path = target.split(|byte| *byte == b'?').next().unwrap_or_default();
     let relative = percent_decoded(path.strip_prefix(b"/")?);
+    if let Some(page) = PAGES.get().and_then(|pages| pages.get(&relative)) {
+        return content_type(page).map(|kind| (page.clone(), kind));
+    }
     if relative.is_empty() || relative.ends_with(b"/") || relative.contains(&0) {
         return None;
     }
@@ -1693,6 +1699,25 @@ fn file_of(target: &[u8]) -> Option<(PathBuf, &'static str)> {
     content_type(&named)?;
     let content_type = content_type(&file)?;
     file.starts_with(folder).then_some((file, content_type))
+}
+
+/// Each page under `folder`, by its path after the `/`: `help.html` answers `/help`, and `index.html` answers `/`.
+fn pages_of(folder: &Path) -> HashMap<Vec<u8>, PathBuf> {
+    let mut pages = HashMap::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(next) = folders.pop() {
+        for entry in std::fs::read_dir(next).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if let Ok(named) = path.with_extension("").strip_prefix(folder) {
+                let named = if named == Path::new("index") { Path::new("") } else { named };
+                pages.insert(named.as_os_str().as_bytes().to_vec(), path);
+            }
+        }
+    }
+
+    pages
 }
 
 /// A file's `content-type`, by its extension, as the web's common types: none for any other extension, such as `.php`
@@ -2778,6 +2803,7 @@ fn run_on(served: &'static dyn App, settings: Settings, serving: Serving, inheri
         return ExitCode::from(2);
     };
     if let Some(public) = public.and_then(|public| std::fs::canonicalize(public).ok()) {
+        PAGES.get_or_init(|| pages_of(&public.join("build/pages")));
         FOLDER.get_or_init(|| public);
     }
     let tls = match settings.certificate.as_ref().map(tls_config).transpose() {
@@ -3331,6 +3357,22 @@ mod tests {
             assert_eq!(before, (String::new(), false));
             assert_eq!(status_line(&after), "HTTP/1.1 408 Request Timeout");
         });
+    }
+
+    #[test]
+    fn a_page_written_once_answers_its_path() {
+        let folder = std::env::temp_dir().join(format!("php-http-pages-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("docs")).expect("the pages' folder");
+        for page in ["index.html", "help.html", "docs/a b.html"] {
+            std::fs::write(folder.join(page), page).expect("the page");
+        }
+        let pages = pages_of(&folder);
+        let _ = std::fs::remove_dir_all(&folder);
+
+        let mut paths: Vec<_> = pages.keys().map(|path| String::from_utf8_lossy(path).into_owned()).collect();
+        paths.sort_unstable();
+        assert_eq!(paths, ["", "docs/a b", "help"]);
+        assert_eq!(pages[b"help".as_slice()], folder.join("help.html"));
     }
 
     /// A 32 MiB file, past what the sockets' buffers hold, sent to a client that reads none of it: 240 bytes a second

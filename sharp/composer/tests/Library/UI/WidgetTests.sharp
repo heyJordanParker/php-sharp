@@ -6,6 +6,7 @@ import Sharp.UI.Combobox;
 import Sharp.UI.DataTable;
 import Sharp.UI.Rect;
 import Sharp.UI.Tabs;
+import Sharp.Web.DomKey;
 
 public final class WidgetTests
 {
@@ -14,9 +15,9 @@ public final class WidgetTests
     {
         const tabs = new Tabs(3);
 
-        Expect.that(tabs.press("ArrowLeft").selected == 2);
-        Expect.that(tabs.press("End").press("ArrowRight").selected == 0);
-        Expect.that(tabs.press("x") == tabs);
+        Expect.that(tabs.press(DomKey.ArrowLeft).selected == 2);
+        Expect.that(tabs.press(DomKey.End).press(DomKey.ArrowRight).selected == 0);
+        Expect.that(tabs.press(DomKey.Other) == tabs);
         Expect.that(tabs.select(7) == tabs);
     }
 
@@ -26,7 +27,7 @@ public final class WidgetTests
         const box = new Combobox(["Apple", "Banana", "Apricot"]).type("ap");
 
         Expect.that(box.matches() == ["Apple", "Apricot"]);
-        const picked = box.press("ArrowDown").press("ArrowDown").press("Enter");
+        const picked = box.press(DomKey.ArrowDown).press(DomKey.ArrowDown).press(DomKey.Enter);
         Expect.that(picked.selected == "Apricot");
         Expect.that(!picked.open);
     }

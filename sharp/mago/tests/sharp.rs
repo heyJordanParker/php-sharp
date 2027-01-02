@@ -735,6 +735,11 @@ fn page_errors(page: &str) -> Vec<String> {
 /// Every line `sharp build` reports in the `.sharphtml` file `view` of a project that holds `Order.sharp`, the
 /// `OrderRow.sharphtml` view of one order, and `view` beside them in `src/App/`.
 fn view_errors(name: &str, view: &str) -> Vec<String> {
+    view_errors_beside(&[], name, view)
+}
+
+/// [`view_errors`], with each view of `others`, its file's name and its text, beside them.
+fn view_errors_beside(others: &[(&str, &str)], name: &str, view: &str) -> Vec<String> {
     let directory = library_workspace("namespace App;\n\npublic class Page\n{\n}\n");
     write(
         directory.path(),
@@ -746,7 +751,9 @@ fn view_errors(name: &str, view: &str) -> Vec<String> {
         "src/App/OrderRow.sharphtml",
         "@import App.Order;\n<tr><td>@this.order.number</td></tr>\n\n@code {\n    [Parameter] public Order order { get; init; }\n}\n",
     );
-    write(directory.path(), &format!("src/App/{name}"), view);
+    for (name, view) in others.iter().chain([&(name, view)]) {
+        write(directory.path(), &format!("src/App/{name}"), view);
+    }
     let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
 
     String::from_utf8_lossy(&output.stdout)
@@ -1011,6 +1018,17 @@ fn a_view_with_no_client_code_refuses_a_handler() {
 }
 
 #[test]
+fn a_page_that_is_written_once_takes_no_parameter() {
+    let view =
+        |parameter: &str| format!("<p>x</p>\n\n@code {{\n    public const bool prerender = true;\n{parameter}}}\n");
+    let errors = view_errors("Terms.sharphtml", &view("    [Parameter] public int year { get; init; }\n"));
+
+    assert!(errors[0].starts_with("src/App/Terms.sharphtml:5:28:"), "{errors:?}");
+    assert!(errors[0].contains("has `sharp build` write this page once, so nothing gives it `year`"), "{errors:?}");
+    assert_eq!(view_errors("Terms.sharphtml", &view("")), Vec::<String>::new());
+}
+
+#[test]
 fn a_view_refuses_an_await_with_no_catch() {
     let errors = view_errors(
         "Size.sharphtml",
@@ -1025,11 +1043,13 @@ fn a_view_refuses_an_await_with_no_catch() {
 #[test]
 fn only_a_page_the_server_never_renders_reads_the_browser_in_its_markup() {
     let view = |flag: &str| {
-        format!("<p>@this.dom.address()</p>\n\n@code {{\n{flag}    [Parameter] internal Dom dom {{ get; init; }}\n}}\n")
+        format!(
+            "<p>@dom.address()</p>\n@await (const size = this.size(dom)) {{ @size }} loading {{ ... }} catch (Throwable e) {{ x }}\n\n@code {{\n{flag}    private async int size(Dom page) => page.title().length();\n}}\n"
+        )
     };
     let errors = view_errors("Address.sharphtml", &view(""));
 
-    assert!(!errors.is_empty() && errors[0].contains("the effect `Dom`"), "{errors:?}");
+    assert!(!errors.is_empty() && errors[0].contains("`dom`"), "{errors:?}");
     assert_eq!(view_errors("Address.sharphtml", &view("    public const bool ssr = false;\n\n")), Vec::<String>::new());
 }
 
@@ -1037,14 +1057,64 @@ fn only_a_page_the_server_never_renders_reads_the_browser_in_its_markup() {
 /// checked by the table of that element.
 #[test]
 fn a_component_passes_on_the_attributes_its_element_takes() {
-    let errors = view_errors(
-        "Form.sharphtml",
-        "<Button type=\"submit\" disabled=@(true) aria-label=\"Save\" @onclick=@(() => {})>Save</Button>\n",
-    );
-    assert!(errors.iter().all(|error| !error.contains("Unknown")), "{errors:?}");
+    let button = [(
+        "Button.sharphtml",
+        "<button @attributes>@this.content</button>\n\n@code {\n    [Parameter] public Html content { get; init; }\n}\n",
+    )];
+    let errors = |view: &str| view_errors_beside(&button, "Form.sharphtml", view);
 
-    let errors = view_errors("Form.sharphtml", "<Shape colour=\"red\" />\n");
-    assert!(!errors.is_empty(), "{errors:?}");
+    assert_eq!(
+        errors("<Button type=\"submit\" disabled=@true aria-label=\"Save\" @onclick=@(() => {})>Save</Button>\n"),
+        Vec::<String>::new()
+    );
+    let colour = errors("<Button colour=\"red\">Save</Button>\n");
+    assert!(colour.iter().any(|error| error.contains("colour")), "{colour:?}");
+    let disabled = errors("<Button disabled=@(\"yes\")>Save</Button>\n");
+    assert!(disabled.iter().any(|error| error.contains("expected `bool?`, but found `string`")), "{disabled:?}");
+}
+
+/// Every component of the registry builds as `sharp ui add` writes it, on a page that draws each of them. A component
+/// the page doesn't draw fails the test, so a new one comes with its place on the page. `tests/GalleryTests.sharp` of
+/// that project uses them in a browser.
+#[test]
+fn every_component_of_the_registry_builds_on_one_page() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let page = include_str!("ui/app/Components/Gallery.sharphtml");
+    let mut names = Vec::new();
+    for folder in std::fs::read_dir(root.join("templates/ui")).unwrap() {
+        let folder = folder.unwrap().path();
+        if !folder.is_dir() {
+            continue;
+        }
+        names.push(folder.file_name().unwrap().to_string_lossy().into_owned());
+        for file in std::fs::read_dir(&folder).unwrap() {
+            let file = file.unwrap().path();
+            if file.extension().is_some_and(|extension| extension == "sharphtml") {
+                let component = file.file_stem().unwrap().to_string_lossy().into_owned();
+                let drawn = [" ", ">"].iter().any(|after| page.contains(&format!("<{component}{after}")));
+                assert!(drawn, "tests/ui/app/Components/Gallery.sharphtml doesn't draw <{component}>.");
+            }
+        }
+    }
+
+    let project = tempfile::tempdir().unwrap();
+    for file in [
+        "sharp.toml",
+        "app/Web.sharp",
+        "app/GalleryRoute.sharp",
+        "app/GalleryPage.sharphtml",
+        "app/AddressPage.sharphtml",
+        "app/Components/Gallery.sharphtml",
+    ] {
+        write(project.path(), file, &std::fs::read_to_string(root.join("tests/ui").join(file)).unwrap());
+    }
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let added = run(project.path(), "ui add", &names);
+    assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
+    let output = run(project.path(), "build", &["--reporting-format", "emacs"]);
+    let said = String::from_utf8_lossy(&output.stdout);
+
+    assert_eq!(said.lines().filter(|line| line.starts_with("app/")).collect::<Vec<_>>(), Vec::<&str>::new());
 }
 
 #[test]

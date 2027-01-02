@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en">
+<head><title>Address</title></head>
+<body><p id="address">@dom.address()</p></body>
+</html>
+
+@code {
+    public const bool ssr = false;
+}

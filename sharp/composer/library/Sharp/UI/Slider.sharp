@@ -1,5 +1,7 @@
 namespace Sharp.UI;
 
+import Sharp.Web.DomKey;
+
 public struct Slider
 {
     public Slider(
@@ -16,14 +18,15 @@ public struct Slider
                 ? new Slider(this.min, this.max, this.max, this.step)
                 : new Slider(this.min, this.max, value, this.step);
 
-    public Slider press(string key) => match (key) {
-        "ArrowRight" or "ArrowUp" => this.to(this.value + this.step),
-        "ArrowLeft" or "ArrowDown" => this.to(this.value - this.step),
-        "PageUp" => this.to(this.value + this.step * 10),
-        "PageDown" => this.to(this.value - this.step * 10),
-        "Home" => this.to(this.min),
-        "End" => this.to(this.max),
-        default => this,
+    public Slider press(DomKey key) => match (key) {
+        DomKey.ArrowRight or DomKey.ArrowUp => this.to(this.value + this.step),
+        DomKey.ArrowLeft or DomKey.ArrowDown => this.to(this.value - this.step),
+        DomKey.PageUp => this.to(this.value + this.step * 10),
+        DomKey.PageDown => this.to(this.value - this.step * 10),
+        DomKey.Home => this.to(this.min),
+        DomKey.End => this.to(this.max),
+        DomKey.Backspace or DomKey.Delete or DomKey.Enter or DomKey.Escape or DomKey.Space or DomKey.Tab
+            or DomKey.Other => this,
     };
 
     law staysInside(Slider slider, int value) =>

@@ -1,20 +1,21 @@
 @import Sharp.Time.Date;
 @import Sharp.UI.DatePicker as DatePickerState;
-<div data-slot="date-picker" @onkeydown=@((DomEvent e) => this.state.update(picker => picker.press(e.key))) class=@`relative w-fit ${this.class}`>
-  <Button id=@this.id variant=@ButtonVariant.Outline aria-haspopup="dialog" aria-expanded=@(this.state.value.open ? "true" : "false") @onclick=@(() => this.state.update(picker => picker.open ? picker.close() : picker.show()))>@this.label()</Button>
+@import Sharp.Web.DomKey;
+<div data-slot="date-picker" @onkeydown=@this.leave class=@`relative w-fit ${this.class}`>
+  <Button id=@this.id variant=@ButtonVariant.Outline aria-haspopup="dialog" aria-expanded=@(this.state.value.open ? "true" : "false") @onclick=@((DomEvent e) => this.change(e, picker => picker.open ? picker.close() : picker.show()))>@this.label()</Button>
   @if (this.state.value.open) {
-    <div role="dialog" aria-labelledby=@this.id class="absolute z-50 mt-1 rounded-md border bg-popover p-3 text-popover-foreground shadow-md">
+    <div role="dialog" id=@`${this.id}-days` aria-labelledby=@this.id class="absolute z-50 mt-1 rounded-md border bg-popover p-3 text-popover-foreground shadow-md">
       <div class="flex items-center justify-between pb-2 text-sm font-medium">
         <Button variant=@ButtonVariant.Ghost size=@ButtonSize.Icon aria-label="Previous month" @onclick=@(() => this.state.update(picker => picker.turn(-1)))>‹</Button>
         <span aria-live="polite">@this.state.value.active.monthOfYear.name @this.state.value.active.year</span>
         <Button variant=@ButtonVariant.Ghost size=@ButtonSize.Icon aria-label="Next month" @onclick=@(() => this.state.update(picker => picker.turn(1)))>›</Button>
       </div>
-      <table role="grid">
+      <table role="grid" @onkeydown=@this.press>
         <tbody>
         @for (const week of this.state.value.weeks()) {
           <tr>
           @for (const day of week) {
-            <td role="gridcell" aria-selected=@(this.state.value.selected == day ? "true" : "false") class="p-0 text-center text-sm"><button type="button" aria-label=@day.value tabindex=@(this.state.value.active == day ? 0 : -1) @onclick=@(() => this.state.update(picker => picker.pick(day))) class=@this.look(day)>@day.day</button></td>
+            <td role="gridcell" aria-selected=@(this.state.value.selected == day ? "true" : "false") class="p-0 text-center text-sm"><button type="button" aria-label=@day.value tabindex=@(this.state.value.active == day ? 0 : -1) @onclick=@((DomEvent e) => this.change(e, picker => picker.pick(day))) class=@this.look(day)>@day.day</button></td>
           }
           </tr>
         }
@@ -29,6 +30,31 @@
     [Parameter] public State<DatePickerState> state { get; init; }
     [Parameter] public string placeholder { get; init; } = "Pick a date";
     [Parameter] public string class { get; init; } = "";
+
+    // The focus goes to the active day while the days stand there, and back to the button once they are gone.
+    private void change(DomEvent happened, Function<DatePickerState(DatePickerState)> change)
+    {
+        this.state.update(change);
+        const picker = this.state.value;
+        const focused = picker.open ? `#${this.id}-days [aria-label="${picker.active.value}"]` : `#${this.id}`;
+        happened.dom.element(focused)?.focus();
+    }
+
+    private void press(DomEvent pressed)
+    {
+        const before = this.state.value;
+        if (before.press(pressed.key) != before && pressed.key != DomKey.Escape) {
+            pressed.preventDefault();
+            this.change(pressed, picker => picker.press(pressed.key));
+        }
+    }
+
+    private void leave(DomEvent pressed)
+    {
+        if (pressed.key == DomKey.Escape && this.state.value.open) {
+            this.change(pressed, picker => picker.close());
+        }
+    }
 
     private string label() => this.state.value.selected is Date date ? date.value : this.placeholder;
 

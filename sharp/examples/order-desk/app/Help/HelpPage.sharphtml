@@ -11,6 +11,8 @@
 </Layout>
 
 @code {
+    public const bool prerender = true;
+
     private List<Rect> parts()
     {
         const page = new Rect(0, 0, 800, 600);

@@ -31,6 +31,11 @@ use mago_codex::reference::SymbolReferenceKind;
 use mago_codex::reference::SymbolReferenceParts;
 use mago_codex::reference::SymbolReferences;
 use mago_codex::symbol::SymbolIdentifier;
+use mago_codex::ttype::TType;
+use mago_codex::ttype::TypeRef;
+use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::atomic::object::TObject;
+use mago_codex::ttype::union::TUnion;
 use mago_codex::visibility::Visibility;
 use mago_database::file::FileId;
 use mago_names::DYNAMICALLY_ACCESSED;
@@ -927,6 +932,7 @@ struct Reach {
 /// An `internal` member is its namespace's, which no framework reaches.
 /// - a member that carries a marked attribute, an `[Export]` method, which plain PHP calls through the global function
 ///   it declares, section 23, and a program's `main`, which the engine calls, section 27: the member and its class
+/// - each type a public property is declared of, where it or its class carries a marked attribute
 /// - a class in one of `test_files`, the files of an `autoload-dev` folder, which its test runner creates, and
 ///   each of its methods marked [`TEST`]
 fn unseen_reaches(codebase: &CodebaseMetadata, classes: &[ClassLike<'_>], test_files: &HashSet<FileId>) -> Vec<Reach> {
@@ -934,7 +940,17 @@ fn unseen_reaches(codebase: &CodebaseMetadata, classes: &[ClassLike<'_>], test_f
     let mut reaches = Vec::new();
     for (class_name, class) in classes.iter().copied() {
         let on = |member: Word, by: ReachedBy| Reach { member, on: *class_name, by };
-        if let Some(attribute) = marked_attribute(codebase, &class.attributes) {
+        let marked = marked_attribute(codebase, &class.attributes);
+        // Whoever gives a property its value names the types it takes, as `variant=@Look.Small` does of a view.
+        for property in class.properties.values().filter(|held| is_public_member(held.read_visibility, held.flags)) {
+            let Some(attribute) = marked.or_else(|| marked_attribute(codebase, &property.attributes)) else {
+                continue;
+            };
+            let by = ReachedBy::Attribute(attribute);
+            let declared = property.type_declaration_metadata.iter().flat_map(|held| types_named(&held.type_union));
+            reaches.extend(declared.map(|named| Reach { member: empty_word(), on: named, by }));
+        }
+        if let Some(attribute) = marked {
             let by = ReachedBy::Attribute(attribute);
             reaches.push(on(empty_word(), by));
             reaches.extend(
@@ -1030,6 +1046,15 @@ fn unseen_reaches(codebase: &CodebaseMetadata, classes: &[ClassLike<'_>], test_f
     }
 
     reaches
+}
+
+/// Each class-like the type names, its type arguments included.
+fn types_named(held: &TUnion) -> impl Iterator<Item = Word> {
+    held.get_all_child_nodes().into_iter().filter_map(|node| match node {
+        TypeRef::Atomic(TAtomic::Object(TObject::Named(object))) => Some(object.name),
+        TypeRef::Atomic(TAtomic::Object(TObject::Enum(object))) => Some(object.name),
+        _ => None,
+    })
 }
 
 /// Whether a member of `visibility` and `flags` is public as PHP# writes it, `public` and not `internal`, spec section 5.

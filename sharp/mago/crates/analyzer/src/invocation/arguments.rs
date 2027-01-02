@@ -980,7 +980,7 @@ pub fn verify_argument_type<'arena>(
                     "An attribute that takes a link takes a `Url`, and `{}` is `{input_type_str}`.",
                     quoted_source(context, input_expression.span())
                 ))
-                .with_help("Parse it with `Url.parse`, which refuses a scheme that runs script, and print the `Url` it returns."),
+                .with_help("Parse it with `Url.parseReference`, which refuses a scheme that runs script, and print the `Url` it returns."),
             }
             .with_annotation(Annotation::primary(input_expression.span()).with_message("This is printed here."));
 

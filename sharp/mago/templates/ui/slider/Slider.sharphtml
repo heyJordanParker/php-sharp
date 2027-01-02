@@ -7,7 +7,7 @@
 
     private void move(string written)
     {
-        if (Int.parse(written) is Ok(int value)) {
+        if (Int.parse(written).ok() is int value) {
             this.state.update(slider => slider.to(value));
         }
     }

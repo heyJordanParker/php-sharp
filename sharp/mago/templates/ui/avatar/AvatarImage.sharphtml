@@ -1,5 +1,7 @@
-<img data-slot="avatar-image" class=@`absolute inset-0 z-10 aspect-square size-full object-cover ${this.class}` @attributes>
+@import Sharp.Net.Url;
+<img data-slot="avatar-image" src=@Url.parseReference(this.src).unwrap() class=@`absolute inset-0 z-10 aspect-square size-full object-cover ${this.class}` @attributes>
 
 @code {
+    [Parameter] public string src { get; init; }
     [Parameter] public string class { get; init; } = "";
 }
