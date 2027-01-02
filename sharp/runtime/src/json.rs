@@ -619,10 +619,9 @@ impl Encoder {
                 if let Some(values) = array.listed() {
                     let entries = values.iter().zip(0..).map(|(value, at)| (Key::Word(at), value));
                     self.entries(listed, values.len(), entries)?;
-                } else {
-                    let list = listed
-                        && array.entries().enumerate().all(|(position, (key, _))| *key == Key::Word(position as i64));
-                    let entries = array.entries().map(|(key, value)| (InPlace(key), InPlace(value)));
+                } else if let (Some(mut keys), Some(entries)) = (array.tabled(), array.tabled()) {
+                    let list = listed && keys.by_ref().zip(0..).all(|((key, _), at)| *key == Key::Word(at));
+                    let entries = entries.map(|(key, value)| (InPlace(key), InPlace(value)));
                     self.entries(list, array.len(), entries)?;
                 }
             }
@@ -1071,7 +1070,12 @@ impl Encoder {
                     self.out.push(b' ');
                 }
             }
-            self.value(value.borrow())?;
+            // Most entries hold one of these two, which need no call of `value` and its frame.
+            match value.borrow() {
+                Mixed::String(text) => self.string(text)?,
+                Mixed::Int(int) => self.int(*int),
+                value => self.value(value)?,
+            }
         }
         self.level -= 1;
         self.line();

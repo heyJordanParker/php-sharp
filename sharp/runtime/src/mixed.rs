@@ -1322,6 +1322,15 @@ impl Array {
         listed.chain(slots.map(|(key, slot)| (key.held(), borrowed(slot))))
     }
 
+    /// The entries of an array that is no list, read as [`Array::entries`] reads them, with no choice between the two
+    /// kinds at each entry.
+    pub(crate) fn tabled(&self) -> Option<impl Iterator<Item = (ManuallyDrop<Key>, ManuallyDrop<Mixed>)>> {
+        match self.store() {
+            Store::Table(table) => Some(table.iter().map(|(key, slot)| (key.held(), borrowed(slot)))),
+            Store::List(_) => None,
+        }
+    }
+
     pub(crate) fn listed(&self) -> Option<&[Mixed]> {
         match self.store() {
             Store::List(values) => Some(values),
