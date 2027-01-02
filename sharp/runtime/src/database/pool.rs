@@ -273,6 +273,7 @@ impl Pool {
             } else if session.runs_once && !session.ran.contains(&job.sql.id) && connection.keeps_rows(&job.sql) {
                 job.before = Before::Guard;
             }
+            job.joins = session.is_in_transaction && !matches!(job.before, Before::Guard);
             if session.runs_once {
                 session.ran.push(job.sql.id);
             }

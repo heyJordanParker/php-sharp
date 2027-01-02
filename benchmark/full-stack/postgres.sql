@@ -8,3 +8,7 @@ CREATE SEQUENCE order_ids OWNED BY orders.id START 1000001;
 ALTER TABLE orders ALTER COLUMN id SET DEFAULT nextval('order_ids');
 CREATE SEQUENCE order_line_ids OWNED BY order_lines.id START 1000001;
 ALTER TABLE order_lines ALTER COLUMN id SET DEFAULT nextval('order_line_ids');
+
+-- A commit waits for no disk, in any of the apps, as the suite's SQLite file lies in memory: a disk that other programs
+-- use too would be what the pages that write measure.
+ALTER DATABASE suite SET synchronous_commit = off;

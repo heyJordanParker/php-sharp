@@ -292,7 +292,14 @@ pub extern "C" fn sharp_database_query(
     let call = calls::start(owner, sql.reads);
     match source {
         Here::Postgres(pool) => {
-            let job = Job { call, sql, parameters: encoded(&parameters), before: Before::Nothing, again: false };
+            let job = Job {
+                call,
+                sql,
+                parameters: encoded(&parameters),
+                before: Before::Nothing,
+                joins: false,
+                again: false,
+            };
             pool.run(owner, is_inside, job);
         }
         Here::Sqlite(files) => files.run(owner, is_inside, Step::statement(call, sql, &parameters)),
@@ -333,7 +340,10 @@ pub extern "C" fn sharp_database_batch(source: i64, owner: i64, sql: ManuallyDro
         b"ROLLBACK" => pool.end(owner, call, "ROLLBACK"),
         sql => {
             let sql = statement::of(sql);
-            pool.batch(owner, Job { call, sql, parameters: Vec::new(), before: Before::Nothing, again: false });
+            pool.batch(
+                owner,
+                Job { call, sql, parameters: Vec::new(), before: Before::Nothing, joins: false, again: false },
+            );
         }
     }
 

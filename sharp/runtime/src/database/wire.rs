@@ -1,8 +1,9 @@
 //! One connection to PostgreSQL, which speaks version 3 of its protocol on the loop of its thread.
 //!
 //! Statements go out one behind the other, before the answers of those in front are back, and each ends with a `Sync` of
-//! its own, so one that fails takes none of the others with it. What the loop's other tasks ask for before this one runs
-//! again leaves in one packet.
+//! its own, so one that fails takes none of the others with it. Those of one transaction that leave together share one,
+//! as the first that fails ends them all, and PostgreSQL answers them in one packet. What the loop's other tasks ask for
+//! before this one runs again leaves in one packet.
 
 #![expect(clippy::future_not_send, reason = "a connection stays on the thread that opened it")]
 #![expect(clippy::big_endian_bytes, reason = "PostgreSQL's numbers are big-endian")]
@@ -49,6 +50,9 @@ use crate::value::Text;
 
 /// How many statements a connection keeps prepared.
 const KEPT: usize = 100;
+
+/// The `Sync` that ends a statement.
+const SYNC: &[u8] = &[b'S', 0, 0, 0, 4];
 
 /// How much one read takes at most.
 const CHUNK: usize = 64 * 1024;
@@ -144,6 +148,8 @@ pub(super) struct Job {
     /// The number of parameters and each one's length and bytes, as `Bind` takes them.
     pub parameters: Vec<u8>,
     pub before: Before,
+    /// Whether it is part of a transaction, whose statements that leave together share a `Sync`.
+    pub joins: bool,
     /// Whether it ran on a connection that broke before it answered.
     pub again: bool,
 }
@@ -155,9 +161,23 @@ enum Asked {
         prepared: Rc<Prepared>,
         /// Whether the connection had it prepared before, so its plan may be out of date.
         kept: bool,
+        /// Whether the `Sync` of a later statement ends it.
+        is_joined: bool,
     },
     /// Statements with no parameters, run as one.
     Batch(Option<i64>),
+}
+
+impl Asked {
+    /// Whether it ends with its command that ended as the `completed`th, and not with a `Sync`.
+    fn ends_after(&self, completed: usize) -> bool {
+        match self {
+            Asked::Statement { job, is_joined: true, .. } => {
+                completed == if matches!(job.before, Before::Begin(_)) { 2 } else { 1 }
+            }
+            _ => false,
+        }
+    }
 }
 
 /// The rows that came so far of the statement in front.
@@ -167,6 +187,8 @@ struct Coming {
     start: usize,
     rows: usize,
     affected: i64,
+    /// How many commands of it ended, one of which may have begun its transaction.
+    completed: usize,
     failure: Option<Failure>,
 }
 
@@ -663,6 +685,13 @@ impl Connection {
         self.prepared.borrow().get(&sql.id).is_some_and(|held| held.parsed.get() && held.columns.borrow().is_some())
     }
 
+    /// Whether the statement runs without being parsed first.
+    fn has_prepared(&self, sql: &Sql) -> bool {
+        let era = self.era.load(Ordering::Relaxed);
+
+        self.prepared.borrow().get(&sql.id).is_some_and(|held| held.parsed.get() && held.era == era)
+    }
+
     /// The statement as the connection has it prepared, and whether it did before.
     fn prepare(&self, sql: &Sql, out: &mut Vec<u8>) -> (Rc<Prepared>, bool) {
         let now = self.clock.get() + 1;
@@ -707,6 +736,16 @@ impl Connection {
     /// Runs a statement behind those it was given before.
     pub fn statement(&self, job: Job) {
         let out = &mut *self.out.borrow_mut();
+        // One that isn't prepared yet may close another first, which PostgreSQL would leave out behind one that failed.
+        if job.joins
+            && out.ends_with(SYNC)
+            && self.has_prepared(&job.sql)
+            && let Some(Asked::Statement { job: last, is_joined, .. }) = self.asked.borrow_mut().back_mut()
+            && last.joins
+        {
+            out.truncate(out.len() - SYNC.len());
+            *is_joined = true;
+        }
         if let Before::Begin(text) = job.before {
             run_text(out, text);
         }
@@ -719,11 +758,11 @@ impl Connection {
         if guards {
             run_text(out, "RELEASE SAVEPOINT sharp");
         }
-        out.extend_from_slice(&[b'S', 0, 0, 0, 4]);
+        out.extend_from_slice(SYNC);
         if !job.sql.is_quick() {
             self.slow.set(self.slow.get() + 1);
         }
-        self.asks(Asked::Statement { job, prepared, kept });
+        self.asks(Asked::Statement { job, prepared, kept, is_joined: false });
     }
 
     /// Writes and reads until both wait, and gives what ended, or that the connection broke. It waits while there is
@@ -802,7 +841,16 @@ impl Connection {
             let now = coming.get_or_insert_with(|| Coming { start, ..Coming::default() });
             match kind {
                 b'D' => now.rows += 1,
-                b'C' => now.affected = changed(body).unwrap_or(now.affected),
+                b'C' | b'I' => {
+                    now.affected = changed(body).unwrap_or(now.affected);
+                    now.completed += 1;
+                    let asked = self.asked.borrow_mut().pop_front_if(|asked| asked.ends_after(now.completed));
+                    if let Some(Asked::Statement { job, prepared, kept, .. }) = asked {
+                        let now = coming.take().unwrap_or_default();
+                        ran.push(Rc::clone(&job.sql));
+                        self.ended(job, &prepared, kept, now, &buffer[..start], heard);
+                    }
+                }
                 b'1' => {
                     if let Some(Asked::Statement { prepared, .. }) = self.asked.borrow().front() {
                         prepared.parsed.set(true);
@@ -829,9 +877,22 @@ impl Connection {
                             };
                             heard.ended.extend(call.map(|call| (call, ended)));
                         }
-                        Some(Asked::Statement { job, prepared, kept }) => {
+                        Some(Asked::Statement { job, prepared, kept, mut is_joined }) => {
+                            // PostgreSQL ran none of those behind one that failed, up to their `Sync`.
+                            let mut stopped = Vec::new();
+                            while is_joined
+                                && let Some(Asked::Statement { job, prepared, is_joined: more, .. }) =
+                                    self.asked.borrow_mut().pop_front()
+                            {
+                                stopped.push((job, prepared));
+                                is_joined = more;
+                            }
                             ran.push(Rc::clone(&job.sql));
                             self.ended(job, &prepared, kept, now, &buffer[..start], heard);
+                            for (job, prepared) in stopped {
+                                let now = Coming { failure: Some(Failure::stopped()), ..Coming::default() };
+                                self.ended(job, &prepared, false, now, &[], heard);
+                            }
                         }
                         None => {}
                     }

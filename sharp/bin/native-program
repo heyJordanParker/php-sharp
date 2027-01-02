@@ -2316,6 +2316,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Data.Database;
+import Sharp.Data.SaveChangesError;
 import PDOException;
 import Sharp.InvalidOperationException;
 import Sharp.IO.Console;
@@ -2356,7 +2357,7 @@ public class Commands
             this.console.writeLine(failure.getMessage());
         }
         await this.database.execute("DROP TABLE IF EXISTS orders");
-        await this.database.execute("CREATE TABLE orders (id serial PRIMARY KEY, customer text, cents int)");
+        await this.database.execute("CREATE TABLE orders (id serial PRIMARY KEY, customer text, cents int CHECK (cents < 9))");
         await this.database.execute("INSERT INTO orders (customer, cents) VALUES ('a', 1), ('b', 2)");
         const shop = new Shop(this.database);
         const least = 1;
@@ -2374,6 +2375,26 @@ public class Commands
             this.console.writeLine(`${new Order().id}`);
         } catch (InvalidOperationException unset) {
             this.console.writeLine(unset.getMessage());
+        }
+        // Several rows of one table leave together, and the first that fails ends them all.
+        for (const most of [3, 8, 9, 5]) {
+            const adding = new Shop(this.database);
+            List<Order> placed = [];
+            for (const cents of [3, most, 4]) {
+                const order = new Order { customer: `c${most}`, cents: cents };
+                adding.orders.add(order);
+                placed.add(order);
+            }
+            try {
+                await adding.saveChanges();
+                const first = placed[0].id;
+                this.console.writeLine(`added ${placed.map(order => `${order.id - first}`).join(" ")}`);
+            } catch (SaveChangesError failure) {
+                this.console.writeLine(failure.getMessage());
+            }
+        }
+        for (const order of await shop.orders.filter(o => o.cents > 2).sortedBy(o => o.id).toList()) {
+            this.console.writeLine(`${order.customer} ${order.cents}`);
         }
     }
 
@@ -2402,6 +2423,19 @@ SQLSTATE[23505]: duplicate key value violates unique constraint "t_pkey"
 2 b 2 sold
 2 b matched
 App.Order.id is read before its first write.
+added 0 1 2
+added 0 1 2
+Saving `Order` failed: SQLSTATE[23514]: new row for relation "orders" violates check constraint "orders_cents_check"
+added 0 1 2
+c3 3
+c3 3
+c3 4
+c8 3
+c8 8
+c8 4
+c5 3
+c5 5
+c5 4
 OUTPUT
 echo "The native program read and wrote PostgreSQL as the engine does."
 

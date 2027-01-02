@@ -29,6 +29,14 @@ impl Failure {
         Self { state: "HY000".to_owned(), code: 0, message: message.into(), connects: false }
     }
 
+    /// One of a statement behind one that failed in the same transaction, as PostgreSQL words it.
+    pub fn stopped() -> Self {
+        let state = "25P02".to_owned();
+        let message = "current transaction is aborted, commands ignored until end of transaction block";
+
+        Self { message: format!("SQLSTATE[{state}]: {message}"), state, code: 7, connects: false }
+    }
+
     /// One of a connection that broke or never opened.
     pub fn lost(message: impl Into<String>) -> Self {
         Self { state: "08006".to_owned(), code: 7, message: message.into(), connects: false }
