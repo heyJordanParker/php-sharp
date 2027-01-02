@@ -11611,7 +11611,7 @@ public class Pairs
     }
 }
 SHARP
-# No value of plain PHP is read as a `Map` of objects, so one throws, and its constructor still runs for `null`.
+# An array plain PHP gives is read into a `Map` of objects, each value checked to be of its class.
 cat > app/Keeps.sharp <<'SHARP'
 namespace App;
 
@@ -11619,10 +11619,16 @@ public class Keeps
 {
     public Keeps(Map<string, Pairs> held)
     {
-        this.seen = held.count();
+        let last = "none";
+        for (const [name, pair] of held) {
+            last = `${name} ${pair.seen}`;
+        }
+        this.seen = `${held.count()} ${last}`;
     }
 
-    public int seen { get; private set; }
+    public string seen { get; private set; }
+
+    public int counted(Map<int, List<Pairs>> held) => held[7]?.count() ?? 0;
 }
 SHARP
 cat > app/Holds.sharp <<'SHARP'
@@ -11802,16 +11808,18 @@ try {
 } catch (TypeError $error) {
     echo "no pair\n";
 }
+$keeps = new App\Keeps(["a" => $pairs, "b" => $pairs]);
+echo $keeps->seen, ", ", $keeps->counted([7 => [$pairs, $pairs]]), "\n";
+echo (new App\Holds(null))->seen, " ", (new App\Holds(["a" => $pairs]))->seen, "\n";
 try {
-    echo (new App\Keeps(["a" => $pairs]))->seen, "\n";
+    new App\Keeps(["a" => $pairs, "b" => 1]);
 } catch (TypeError $error) {
-    echo "no map\n";
+    echo str_contains($error->getMessage(), "int given") ? "no int" : $error->getMessage(), "\n";
 }
-echo (new App\Holds(null))->seen, "\n";
 try {
-    echo (new App\Holds(["a" => $pairs]))->seen, "\n";
+    $keeps->counted(["seven" => []]);
 } catch (TypeError $error) {
-    echo "no map\n";
+    echo str_contains($error->getMessage(), "string given") ? "no string key" : $error->getMessage(), "\n";
 }
 PHP
 # A class of a file that also runs is made by the program and by the file itself.
@@ -11872,9 +11880,10 @@ App\Runs Sharp\ArgumentException Sharp\ArgumentException
 Closure Closure
 pair 2 halves 3 none some 4
 no pair
-no map
-none
-no map
+2 b pair 2, 2
+none some
+no int
+no string key
 hello shoes
 hello back
 shoes
