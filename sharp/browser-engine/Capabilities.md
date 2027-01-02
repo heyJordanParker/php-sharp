@@ -6,6 +6,8 @@ A test's page:
 - Runs workers.
 - Shows the shadow trees of its components, with their own styles, slots and parts.
 - Runs WebAssembly.
+- Draws on canvases, such as its charts, and reads their pixels.
+- Keeps records in IndexedDB from one page to the next.
 - Waits for nothing: a timer, a transition or a debounce of the page passes at once, and the test's clock with it.
 - Gives a run the same page each time: its time, its random numbers, its fonts and its zone are the test's.
 - Says what it lacks: a test that needs a feature the browser doesn't have fails with the feature's name.
@@ -19,4 +21,4 @@ A test:
 - Draws the window, the whole page or one element as a PNG.
 - Answers a request to another server in place of it.
 
-Not yet: sockets, drawing on a canvas, shared and service workers, and a popup as a page of its own.
+Not yet: sockets, WebGL, shared and service workers, and a popup as a page of its own.

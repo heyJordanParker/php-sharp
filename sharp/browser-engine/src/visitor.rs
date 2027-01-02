@@ -60,6 +60,8 @@ pub struct Visitor {
     cookies: Vec<Cookie>,
     pub local: HashMap<String, Stored>,
     pub session: HashMap<String, Stored>,
+    /// The records of each origin's databases.
+    pub records: HashMap<String, HashMap<String, String>>,
     pub entries: Vec<Entry>,
     pub at: usize,
     documents: u64,

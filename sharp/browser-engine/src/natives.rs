@@ -11,9 +11,9 @@ use style_dom::ElementState;
 use url::{Url, quirks};
 use v8::MapFnTo;
 
-use crate::page::{Open, Page, Turn, current, from_base64};
+use crate::page::{Open, Page, Turn, current, from_base64, to_base64};
 use crate::visitor::Entry;
-use crate::{inner_text, parse, scripts};
+use crate::{canvas, inner_text, parse, scripts};
 
 type Scope<'a, 's, 'i> = &'a mut v8::PinScope<'s, 'i>;
 type Args<'s> = v8::FunctionCallbackArguments<'s>;
@@ -51,7 +51,7 @@ natives! {
     "styleSet" => style_set, "styleRemove" => style_remove, "supports" => supports, "media" => media, "sheets" => sheets,
     "hasSheet" => has_sheet, "sheetOff" => sheet_off, "ruleCount" => rule_count, "rule" => rule, "insertRule" => insert_rule,
     "deleteRule" => delete_rule, "url" => url, "urlSet" => url_set, "encode" => encode, "decode" => decode, "digest" => digest,
-    "request" => request, "cookies" => cookies, "setCookie" => set_cookie, "storage" => storage, "history" => history,
+    "request" => request, "cookies" => cookies, "setCookie" => set_cookie, "storage" => storage, "records" => records, "microtask" => microtask, "history" => history,
     "historyLength" => history_length, "travel" => travel, "leave" => leave, "popup" => popup, "download" => download,
     "referrer" => referrer, "clipboard" => clipboard, "dialog" => dialog, "view" => view, "quirks" => quirky, "line" => line,
     "write" => write, "run" => run, "module" => module, "importMap" => import_map, "log" => log, "report" => report,
@@ -59,6 +59,9 @@ natives! {
     "now" => now, "touch" => touch, "nextScript" => next_script, "frame" => frame, "closeFrame" => close_frame,
     "frameBox" => frame_box, "worker" => worker, "adopt" => adopt, "attachShadow" => attach_shadow, "shadowed" => shadowed, "shadowRoot" => shadow_root, "host" => host,
     "isClosed" => is_closed, "slotOf" => slot_of, "assigned" => assigned, "changedSlots" => changed_slots,
+    "canvasSize" => canvas_size, "canvasDraw" => canvas_draw, "canvasRead" => canvas_read, "canvasWrite" => canvas_write, "canvasFile" => canvas_file,
+    "canvasText" => canvas_text, "canvasHits" => canvas_hits, "canvasPath" => canvas_path, "canvasShow" => canvas_show, "canvasImage" => canvas_image,
+    "base64" => base64, "canvasDecode" => canvas_decode, "canvasCopy" => canvas_copy, "canvasForget" => canvas_forget, "color" => color,
     "adoptSheets" => adopt_sheets, "makeSheet" => make_sheet, "customs" => customs, "pierce" => pierce,
 }
 
@@ -1118,6 +1121,112 @@ fn set_checked(scope: Scope, args: Args, _: Give) {
     changed(id);
 }
 
+// ---- What a canvas draws
+
+fn key(scope: &v8::PinScope, args: &Args, at: i32) -> u32 {
+    args.get(at).uint32_value(scope).unwrap_or_default()
+}
+
+/// The numbers in an array of scripts.
+fn floats(scope: &v8::PinScope, args: &Args, at: i32) -> Vec<f64> {
+    let Ok(all) = v8::Local::<v8::Float64Array>::try_from(args.get(at)) else { return Vec::new() };
+    let mut out = vec![0.0; all.length()];
+    let _ = scope;
+    all.copy_contents(bytemuck::cast_slice_mut(&mut out));
+    out
+}
+
+fn canvas_size(scope: Scope, args: Args, _: Give) {
+    page().app().canvases.size(key(scope, &args, 0), key(scope, &args, 1), key(scope, &args, 2));
+}
+
+fn canvas_copy(scope: Scope, args: Args, _: Give) {
+    page().app().canvases.copy(key(scope, &args, 0), key(scope, &args, 1));
+}
+
+fn canvas_forget(scope: Scope, args: Args, _: Give) {
+    page().app().canvases.forget(key(scope, &args, 0));
+}
+
+fn canvas_draw(scope: Scope, args: Args, _: Give) {
+    let (key, numbers) = (key(scope, &args, 0), floats(scope, &args, 1));
+    let texts = match v8::Local::<v8::Array>::try_from(args.get(2)) {
+        Ok(all) => (0..all.length()).filter_map(|at| all.get_index(scope, at)).map(|one| one.to_rust_string_lossy(scope)).collect::<Vec<_>>(),
+        Err(_) => Vec::new(),
+    };
+    page().app().canvases.draw(document(), key, &numbers, &texts);
+}
+
+fn canvas_read(scope: Scope, args: Args, mut give: Give) {
+    let (x, y, width, height) = (number(scope, &args, 1), number(scope, &args, 2), key(scope, &args, 3) as usize, key(scope, &args, 4) as usize);
+    let bytes = match page().app().canvases.get(key(scope, &args, 0)) {
+        Some(canvas) => canvas.read(x as i64, y as i64, width, height),
+        None => vec![0; width * height * 4],
+    };
+    give.set(buffer(scope, bytes).into());
+}
+
+fn canvas_write(scope: Scope, args: Args, _: Give) {
+    let Some(bytes) = bytes(&args, 4) else { return };
+    let place: Vec<f64> = (5..9).map(|at| number(scope, &args, at)).collect();
+    let part = kurbo::Rect::new(place[0], place[1], place[0] + place[2], place[1] + place[3]);
+    let (x, y, width) = (number(scope, &args, 1) as i64, number(scope, &args, 2) as i64, key(scope, &args, 3) as usize);
+    if let Some(canvas) = page().app().canvases.get_mut(key(scope, &args, 0)) {
+        canvas.write(x, y, width, bytes, part);
+    }
+}
+
+fn canvas_file(scope: Scope, args: Args, mut give: Give) {
+    let made = page().app().canvases.get(key(scope, &args, 0)).map(|canvas| canvas.encode(&string(scope, &args, 1), (number(scope, &args, 2) * 100.0).round().clamp(1.0, 100.0) as u8));
+    if let Some(Ok(bytes)) = made {
+        give.set(buffer(scope, bytes).into());
+    }
+}
+
+fn canvas_text(scope: Scope, args: Args, mut give: Give) {
+    let (font, text) = (string(scope, &args, 0), string(scope, &args, 1));
+    give_numbers(scope, &mut give, &canvas::measure(document(), &font, &text));
+}
+
+fn canvas_hits(scope: Scope, args: Args, mut give: Give) {
+    give.set_bool(canvas::hits(&floats(scope, &args, 0)));
+}
+
+fn canvas_path(scope: Scope, args: Args, mut give: Give) {
+    give_numbers(scope, &mut give, &canvas::path_of(&string(scope, &args, 0)));
+}
+
+fn canvas_show(scope: Scope, args: Args, _: Give) {
+    let id = node(scope, &args, 0);
+    if let Some(canvas) = page().app().canvases.get(key(scope, &args, 1)) {
+        document().hold_picture(id, canvas.shown());
+    }
+}
+
+/// Keeps the picture of an `<img>` or of a file as a canvas does, and gives its size.
+fn canvas_image(scope: Scope, args: Args, mut give: Give) {
+    if let Some((width, height)) = page().app().canvases.take_image(document(), node(scope, &args, 0), key(scope, &args, 1)) {
+        give_numbers(scope, &mut give, &[width.into(), height.into()]);
+    }
+}
+
+fn canvas_decode(scope: Scope, args: Args, mut give: Give) {
+    let Some(bytes) = bytes(&args, 0) else { return };
+    if let Some((width, height)) = page().app().canvases.take_file(&bytes, key(scope, &args, 1)) {
+        give_numbers(scope, &mut give, &[width.into(), height.into()]);
+    }
+}
+
+fn base64(scope: Scope, args: Args, mut give: Give) {
+    give_text(scope, &mut give, &to_base64(&bytes(&args, 0).unwrap_or_default()));
+}
+
+/// The red, green, blue and alpha of a color as a style writes it, or nothing.
+fn color(scope: Scope, args: Args, mut give: Give) {
+    let Some(color) = document().read_color(&string(scope, &args, 0)) else { return };
+    give_numbers(scope, &mut give, &color);
+}
+
 // ---- What loads
 
 fn image(scope: Scope, args: Args, mut give: Give) {
@@ -1446,6 +1555,20 @@ fn storage(scope: Scope, args: Args, mut give: Give) {
     }
 }
 
+/// Keeps the records of the page's databases.
+fn records(scope: Scope, args: Args, mut give: Give) {
+    let page = page();
+    let origin = page.home.origin().ascii_serialization();
+    let all = page.app().visitor.records.entry(origin).or_default();
+    let key = string(scope, &args, 1);
+    match string(scope, &args, 0).as_str() {
+        "keys" => give_texts(scope, &mut give, all.keys()),
+        "get" => give_maybe(scope, &mut give, all.get(&key).map(String::as_str)),
+        "set" => drop(all.insert(key, string(scope, &args, 2))),
+        _ => drop(all.remove(&key)),
+    }
+}
+
 fn history(scope: Scope, args: Args, _: Give) {
     let page = page();
     let url = string(scope, &args, 1);
@@ -1571,6 +1694,12 @@ fn module(scope: Scope, args: Args, mut give: Give) {
 fn import_map(scope: Scope, args: Args, _: Give) {
     if let Err(why) = scripts::read_import_map(&string(scope, &args, 0), &string(scope, &args, 1)) {
         wrong(scope, &args, &why, "SyntaxError");
+    }
+}
+
+fn microtask(scope: Scope, args: Args, _: Give) {
+    if let Ok(run) = v8::Local::<v8::Function>::try_from(args.get(0)) {
+        scope.enqueue_microtask(run);
     }
 }
 

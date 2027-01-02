@@ -779,3 +779,41 @@ pub(crate) fn only_shown(node: &Node) -> Option<Option<NodeId>> {
     }
     Some(node.children.iter().copied().find(|id| node.with(*id).data.is_element_with_tag_name(&local_name!("summary"))))
 }
+
+// ---- What a canvas draws
+
+impl BaseDocument {
+    /// Shapes a text in a font that no element has.
+    pub fn shape_words(&mut self, families: &str, size: f32, weight: f32, is_italic: bool, spacing: f32, text: &str) -> parley::Layout<TextBrush> {
+        let mut fonts = self.font_ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut builder = self.layout_ctx.ranged_builder(&mut fonts, text, 1.0, false);
+        builder.push_default(parley::FontFamily::from(families));
+        builder.push_default(parley::StyleProperty::FontSize(size));
+        builder.push_default(parley::FontWeight::new(weight));
+        builder.push_default(parley::StyleProperty::LetterSpacing(spacing));
+        if is_italic {
+            builder.push_default(parley::FontStyle::Italic);
+        }
+        let mut layout = builder.build(text);
+        layout.break_all_lines(None);
+        layout
+    }
+
+    /// Shows a picture in a `<canvas>`.
+    pub fn hold_picture(&mut self, id: NodeId, picture: crate::node::ImageData) {
+        if let Some(element) = self.nodes.get_mut(id).and_then(Node::element_data_mut) {
+            element.special_data = crate::node::SpecialElementData::Image(Box::new(picture));
+        }
+    }
+}
+
+impl BaseDocument {
+    /// The red, green, blue and alpha of a color as a style writes it.
+    pub fn read_color(&self, text: &str) -> Option<[f64; 4]> {
+        use style::values::specified::Color;
+        let context = self.stylo_parser_context(style::stylesheets::CssRuleType::Style);
+        let color = Color::parse_and_compute(&context, &mut cssparser::Parser::new(text), Some(self.stylist.device())).ok()?;
+        let srgb = color.resolve_to_absolute(&style::color::AbsoluteColor::BLACK).to_color_space(style::color::ColorSpace::Srgb);
+        Some(srgb.raw_components().map(f64::from))
+    }
+}

@@ -162,15 +162,14 @@ handlers(interfaces.HTMLSlotElement, ["slotchange"]);
 
 // ---- Images and media, which load but never play
 
+const isShown = (element) => element.isConnected && element.getClientRects().length > 0;
 define("HTMLImageElement", {
   get complete() { return !this.getAttribute("src") || native.image(this._i) !== null || !!this._failed; },
   get naturalWidth() { return native.image(this._i)?.[0] ?? 0; },
   get naturalHeight() { return native.image(this._i)?.[1] ?? 0; },
   get currentSrc() { return this.src; },
-  get width() { return this.isConnected ? Math.round(native.box(this._i)[2]) : parseInt(this.getAttribute("width"), 10) || 0; },
-  set width(value) { this.setAttribute("width", value); },
-  get height() { return this.isConnected ? Math.round(native.box(this._i)[3]) : parseInt(this.getAttribute("height"), 10) || 0; },
-  set height(value) { this.setAttribute("height", value); },
+  get width() { return isShown(this) ? Math.round(native.contentBox(this._i)[2]) : parseInt(this.getAttribute("width"), 10) || this.naturalWidth; },
+  get height() { return isShown(this) ? Math.round(native.contentBox(this._i)[3]) : parseInt(this.getAttribute("height"), 10) || this.naturalHeight; },
   decode() { return this._failed ? Promise.reject(new DOMException("The source image cannot be decoded.", "EncodingError")) : Promise.resolve(); },
 });
 define("HTMLMediaElement", {
@@ -182,32 +181,6 @@ define("HTMLMediaElement", {
   pause() { if (this.paused) return; this._paused = true; task(() => dispatch(this, trusted("Event", "pause"))); },
   load() {}, canPlayType() { return ""; }, addTextTrack() { return {}; },
 });
-define("HTMLCanvasElement", {
-  get width() { return parseInt(this.getAttribute("width"), 10) || 300; }, set width(value) { this.setAttribute("width", value); },
-  get height() { return parseInt(this.getAttribute("height"), 10) || 150; }, set height(value) { this.setAttribute("height", value); },
-  getContext(kind) { return kind === "2d" ? this._context ??= canvasContext(this) : null; },
-  toDataURL() { return lack("HTMLCanvasElement.toDataURL"); },
-  toBlob() { return lack("HTMLCanvasElement.toBlob"); },
-});
-// Takes every drawing call and keeps none, so a chart runs and its canvas stays empty. Reading it back is refused.
-function canvasContext(canvas) {
-  const state = { canvas, font: "10px sans-serif", globalAlpha: 1, lineWidth: 1, fillStyle: "#000000", strokeStyle: "#000000", textAlign: "start", textBaseline: "alphabetic" };
-  return new Proxy(state, {
-    get(target, key) {
-      if (key in target || typeof key !== "string") return target[key];
-      if (key === "measureText") return (text) => { const size = parseFloat(/([\d.]+)px/.exec(target.font)?.[1] ?? 10), width = String(text).length * size * 0.5; return { width, actualBoundingBoxLeft: 0, actualBoundingBoxRight: width, actualBoundingBoxAscent: size * 0.8, actualBoundingBoxDescent: size * 0.2, fontBoundingBoxAscent: size * 0.9, fontBoundingBoxDescent: size * 0.2 }; };
-      if (key === "getImageData" || key === "isPointInPath" || key === "isPointInStroke") return () => lack(`CanvasRenderingContext2D.${key}`);
-      if (key === "createLinearGradient" || key === "createRadialGradient" || key === "createConicGradient") return () => ({ addColorStop() {} });
-      if (key === "createPattern") return () => ({ setTransform() {} });
-      if (key === "createImageData") return (width, height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) });
-      if (key === "getTransform") return () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
-      if (key === "getLineDash") return () => [];
-      return () => {};
-    },
-    set(target, key, value) { target[key] = value; return true; },
-    has: () => true,
-  });
-}
 define("HTMLIFrameElement", {
   get contentWindow() {
     if (!this.isConnected) return null;

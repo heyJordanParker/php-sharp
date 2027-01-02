@@ -80,12 +80,15 @@ description = "The browser that PHP#'s tests open an app's pages in: Blitz's lay
 
 [dependencies]
 anyrender = { workspace = true }
+anyrender_svg = { workspace = true }
 anyrender_vello_cpu = "0.20.0"
 blitz-dom = { workspace = true, features = ["svg", "woff", "floats", "text-transform-icu", "complex-scripts"] }
 blitz-html = { path = "blitz/blitz-html" }
 blitz-paint = { workspace = true, features = ["svg"] }
 blitz-traits = { workspace = true }
+bytemuck = { workspace = true }
 html5ever = "0.40.1"
+image = { workspace = true, features = ["jpeg"] }
 libc = "0.2"
 markup5ever = { workspace = true }
 kurbo = { workspace = true }
@@ -98,6 +101,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
 sha2 = "0.10"
+skrifa = { workspace = true }
 style = { workspace = true }
 style_dom = { workspace = true }
 style_traits = { workspace = true }

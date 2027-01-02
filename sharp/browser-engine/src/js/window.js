@@ -631,6 +631,15 @@ const members = {
   },
 };
 members.scroll = members.scrollTo;
+// What is made once a page asks for it.
+function late(global) {
+  for (const [make, names] of LATE) for (const name of names) {
+    const settle = (value) => Object.defineProperty(global, name, { value, writable: true, configurable: true, enumerable: false });
+    Object.defineProperty(global, name, { get() { const value = make()[name]; settle(value); return value; }, set: settle, configurable: true, enumerable: false });
+  }
+}
+const LATE = [[drawing, ["CanvasRenderingContext2D", "OffscreenCanvasRenderingContext2D", "ImageBitmapRenderingContext", "CanvasGradient", "CanvasPattern", "TextMetrics", "Path2D", "ImageData", "ImageBitmap", "OffscreenCanvas", "WebGLRenderingContext", "WebGL2RenderingContext", "createImageBitmap"]], [indexing, ["DOMStringList", "IDBFactory", "IDBDatabase", "IDBTransaction", "IDBObjectStore", "IDBIndex", "IDBCursor", "IDBCursorWithValue", "IDBKeyRange", "IDBRequest", "IDBOpenDBRequest", "IDBVersionChangeEvent", "IDBRecord", "indexedDB"]]];
+late(window);
 for (const [name, value] of Object.entries(members)) Object.defineProperty(window, name, { value, writable: true, configurable: true, enumerable: typeof value !== "function" || !/^[A-Z]/.test(name) });
 for (const type of Object.values({ ...members })) if (typeof type === "function" && type.prototype && /^[A-Z]/.test(type.name) && !Object.hasOwn(type.prototype, Symbol.toStringTag)) Object.defineProperty(type.prototype, Symbol.toStringTag, { value: type.name, configurable: true });
 Object.defineProperties(window, {
@@ -720,7 +729,8 @@ const page = {
   stay() { world.leaving = false; },
   reject(promise, reason) { task(() => { const event = trusted("PromiseRejectionEvent", "unhandledrejection", { promise, reason, cancelable: true }); if (dispatch(window, event)) native.report(reason instanceof Error ? `Uncaught (in promise) ${reason.stack ?? reason}` : `Uncaught (in promise) ${describe(reason)}`); }); },
   validity: showValidity,
-  chosen: showChosen,
+  // A picture shows what scripts keep to themselves.
+  shown() { showChosen(); showCanvases(); },
   evaluate(code) { return calling(() => { const value = (0, eval)(code); return typeof value === "function" ? value() : value; }); },
   hide() { for (const type of ["pagehide", "unload"]) { try { dispatch(window, trusted("PageTransitionEvent", type, {})); } catch { /* The page is gone either way. */ } } },
 };

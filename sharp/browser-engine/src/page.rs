@@ -72,6 +72,8 @@ pub struct App {
     /// What the test said over the socket when it broke.
     pub broken: Option<std::io::Error>,
     pub fonts: FontContext,
+    /// What the scripts of its pages drew, which one page may give to another.
+    pub canvases: crate::canvas::Canvases,
     /// The pages in the iframes of the open page, and its workers.
     pub frames: Vec<Open>,
     /// Frames that are gone from the page, until none of their scripts runs any more.
@@ -253,6 +255,18 @@ fn data(url: &str) -> Option<Fetched> {
         bytes: bytes.into(),
         url: url.to_owned(),
     })
+}
+
+pub fn to_base64(bytes: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for three in bytes.chunks(3) {
+        let whole = three.iter().fold(0, |all, one| all << 8 | u32::from(*one)) << (8 * (3 - three.len()));
+        for at in 0..4 {
+            out.push(if at <= three.len() { char::from(LETTERS[(whole >> (18 - 6 * at) & 63) as usize]) } else { '=' });
+        }
+    }
+    out
 }
 
 pub fn from_base64(text: &[u8]) -> Option<Vec<u8>> {

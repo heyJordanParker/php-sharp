@@ -281,12 +281,15 @@ name = "browser-engine"
 version = "0.0.0"
 dependencies = [
  "anyrender",
+ "anyrender_svg",
  "anyrender_vello_cpu",
  "blitz-dom",
  "blitz-html",
  "blitz-paint",
  "blitz-traits",
+ "bytemuck",
  "html5ever",
+ "image",
  "kurbo",
  "libc",
  "markup5ever",
@@ -299,6 +302,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "skrifa",
  "stylo",
  "stylo_dom",
  "stylo_traits",

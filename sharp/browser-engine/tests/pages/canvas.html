@@ -1,0 +1,78 @@
+<!doctype html><meta charset="utf-8"><title>Canvases</title>
+<style>canvas { font-family: serif }</style>
+<canvas id="c" width="200" height="120"></canvas><canvas id="small"></canvas>
+<script>
+  window.out = [];
+  const log = (...all) => out.push(all.map((one) => typeof one === "string" ? one : one === undefined ? "undefined" : typeof one === "number" ? String(Math.round(one * 100) / 100) : JSON.stringify(one)).join(" "));
+  const attempt = (name, run) => { try { const value = run(); log(name, value === undefined ? "fine" : value); } catch (error) { log(name, error.name, String(error.message).replace(/^Failed to .*?: /, "")); } };
+  const canvas = document.querySelector("#c"), g = canvas.getContext("2d");
+  const at = (x, y, from = g) => [...from.getImageData(x, y, 1, 1).data].join(",");
+  // Shades differ by one or two between painters.
+  const near = (x, y, from = g) => [...from.getImageData(x, y, 1, 1).data].map((one) => Math.round(one / 16) * 16).join(",");
+  const four = (number) => Math.round(number / 4) * 4 || 0;
+  const wipe = () => { g.reset(); };
+
+  log(canvas.width, canvas.height, small.width, small.height, String(g), g === canvas.getContext("2d"), g.canvas === canvas, canvas.getContext("bitmaprenderer"));
+  log(typeof Path2D, typeof ImageData, typeof OffscreenCanvas, g instanceof CanvasRenderingContext2D, "fillRect" in CanvasRenderingContext2D.prototype);
+  for (const name of ["fillStyle", "strokeStyle", "lineWidth", "lineCap", "lineJoin", "miterLimit", "globalAlpha", "globalCompositeOperation", "font", "textAlign", "textBaseline", "direction", "shadowBlur", "shadowColor", "shadowOffsetX", "imageSmoothingEnabled", "imageSmoothingQuality", "lineDashOffset", "filter", "letterSpacing"]) log(name, g[name]);
+  for (const [name, ...values] of [["fillStyle", "red", "rgba(1, 2, 3, 0.5)", "nonsense", "#abc", "hsl(120, 100%, 25%)", "transparent"], ["lineWidth", 3, 0, -1, "7", NaN], ["globalAlpha", 0.5, 2], ["lineCap", "round", "loose"], ["lineJoin", "bevel", "x"], ["textAlign", "center", "middle"], ["textBaseline", "top", "x"], ["globalCompositeOperation", "xor", "x"], ["font", "bold 20px Arial", "italic 700 1em/2 'Liberation Serif', serif", "20", "12pt monospace"], ["shadowColor", "rgba(0,0,0,.25)"], ["shadowBlur", 4, -1]]) for (const value of values) { g[name] = value; log(name, value, g[name]); }
+  wipe();
+  log("reset", g.fillStyle, g.lineWidth, g.font);
+
+  g.fillStyle = "#ff0000"; g.fillRect(10, 10, 50, 40); log("rect", at(20, 20), at(5, 5), at(59, 49), at(60, 50));
+  g.fillStyle = "rgba(0, 0, 255, 0.5)"; g.fillRect(40, 20, 50, 40); log("mixed", near(50, 30), near(80, 50));
+  g.clearRect(15, 15, 10, 10); log("cleared", at(20, 20), at(30, 20));
+  g.save(); g.translate(100, 50); g.rotate(Math.PI / 2); g.scale(2, 1); g.fillStyle = "lime"; g.fillRect(0, 0, 10, 10); log("turned", at(95, 60), at(105, 55), at(95, 69), JSON.stringify(Object.values(g.getTransform().toJSON?.() ?? {}).slice(0, 6).map((one) => Math.round(one * 100) / 100))); g.restore();
+  wipe();
+  g.beginPath(); g.moveTo(10, 10); g.lineTo(60, 10); g.lineTo(60, 60); g.closePath(); g.fillStyle = "blue"; g.fill(); log("triangle", at(50, 20), at(20, 50), g.isPointInPath(50, 20), g.isPointInPath(20, 50));
+  g.beginPath(); g.arc(100, 60, 30, 0, Math.PI * 2); g.fillStyle = "green"; g.fill(); log("circle", at(100, 60), at(125, 60), at(122, 84), g.isPointInPath(100, 31), g.isPointInPath(78, 38));
+  g.beginPath(); g.arc(160, 60, 30, 0, Math.PI, true); g.fill(); log("half", at(160, 45), at(160, 75));
+  wipe();
+  g.lineWidth = 10; g.strokeStyle = "purple"; g.beginPath(); g.moveTo(20, 20); g.lineTo(100, 20); g.stroke(); log("line", at(60, 20), at(60, 24), at(60, 26), at(18, 20), g.isPointInStroke(60, 24), g.isPointInStroke(60, 27));
+  g.lineCap = "square"; g.beginPath(); g.moveTo(20, 50); g.lineTo(100, 50); g.stroke(); log("square", at(17, 50));
+  g.setLineDash([10, 20]); log(g.getLineDash()); g.lineCap = "butt"; g.beginPath(); g.moveTo(20, 80); g.lineTo(100, 80); g.stroke(); log("dashes", at(25, 80), at(40, 80), at(55, 80)); g.setLineDash([1, 2, 3]); log(g.getLineDash());
+  g.setLineDash([]); g.strokeRect(120, 20, 40, 40); log("frame", at(120, 40), at(140, 40));
+  wipe();
+  g.beginPath(); g.rect(10, 10, 60, 60); g.rect(20, 20, 40, 40); g.fill("evenodd"); log("evenodd", at(15, 15), at(40, 40)); g.fill(); log(at(40, 40));
+  wipe();
+  g.save(); g.beginPath(); g.rect(20, 20, 30, 30); g.clip(); g.fillStyle = "orange"; g.fillRect(0, 0, 200, 120); log("clip", at(30, 30), at(60, 60)); g.beginPath(); g.rect(40, 40, 50, 50); g.clip(); g.fillStyle = "navy"; g.fillRect(0, 0, 200, 120); log(at(30, 30), at(45, 45), at(60, 60)); g.restore(); g.fillRect(100, 100, 10, 10); log(at(105, 105));
+  wipe();
+  const line = g.createLinearGradient(0, 0, 100, 0); line.addColorStop(0, "black"); line.addColorStop(1, "white"); g.fillStyle = line; log("gradient", g.fillStyle === line); g.fillRect(0, 0, 200, 20); log(near(1, 10), near(50, 10), near(150, 10));
+  const round = g.createRadialGradient(50, 70, 0, 50, 70, 40); round.addColorStop(0, "red"); round.addColorStop(0.5, "lime"); round.addColorStop(1, "blue"); g.fillStyle = round; g.fillRect(0, 30, 100, 90); log(near(50, 70), near(70, 70), near(95, 70));
+  attempt("stop", () => line.addColorStop(2, "red")); attempt("stop", () => line.addColorStop(0.5, "x")); attempt("radius", () => g.arc(0, 0, -1, 0, 1));
+  wipe();
+  const tile = new OffscreenCanvas(10, 10), t = tile.getContext("2d"); t.fillStyle = "red"; t.fillRect(0, 0, 5, 10); t.fillStyle = "blue"; t.fillRect(5, 0, 5, 10);
+  g.fillStyle = g.createPattern(tile, "repeat"); g.fillRect(0, 0, 100, 50); log("pattern", at(2, 5), at(7, 5), at(92, 45), at(97, 45));
+  g.drawImage(tile, 120, 10); log("image", at(122, 15), at(127, 15), at(135, 15)); g.drawImage(tile, 120, 30, 40, 40); log(at(130, 50), at(150, 50)); g.imageSmoothingEnabled = false; g.drawImage(tile, 5, 0, 5, 10, 120, 80, 30, 30); log(at(121, 81), at(149, 109));
+  t.fillStyle = "green"; t.fillRect(0, 0, 10, 10); log("later", at(122, 15), at(2, 5, t)); g.drawImage(canvas, 0, 0, 10, 10, 180, 100, 10, 10); log("itself", at(182, 105), at(187, 105));
+  wipe();
+  for (const how of ["source-over", "source-in", "source-out", "source-atop", "destination-over", "destination-in", "destination-out", "destination-atop", "lighter", "copy", "xor", "multiply", "screen", "darken", "lighten", "difference"]) { g.reset(); g.fillStyle = "rgb(200, 100, 0)"; g.fillRect(0, 0, 20, 20); g.globalCompositeOperation = how; g.fillStyle = "rgb(0, 100, 200)"; g.fillRect(10, 10, 20, 20); log(how, near(5, 5), near(15, 15), near(25, 25)); }
+  wipe();
+  const made = g.createImageData(2, 2); made.data.set([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128]); g.putImageData(made, 5, 5); log("pixels", at(5, 5), at(6, 5), at(5, 6), at(6, 6), at(7, 7), made.width, made.height, made.data.length, at(-5, -5));
+  attempt("size", () => g.getImageData(0, 0, 0, 1)); attempt("data", () => new ImageData(new Uint8ClampedArray(7), 1)); attempt("data", () => new ImageData(new Uint8ClampedArray(16), 2).height);
+  wipe();
+  const shape = new Path2D("M10 10 h30 v30 h-30 Z"); g.fillStyle = "teal"; g.fill(shape); log("path", at(20, 20), g.isPointInPath(shape, 20, 20), g.isPointInPath(shape, 50, 50)); const both = new Path2D(shape); both.addPath(shape, new DOMMatrix().translate(60, 0)); g.fill(both); log(at(80, 20));
+  g.beginPath(); g.roundRect(10, 60, 40, 40, 10); g.fill(); log("round", at(11, 61), at(30, 61), at(30, 80)); g.beginPath(); g.ellipse(100, 80, 30, 10, 0, 0, Math.PI * 2); g.fill(); log("ellipse", at(125, 80), at(100, 95)); g.beginPath(); g.moveTo(150, 20); g.arcTo(190, 20, 190, 60, 20); g.lineTo(190, 60); g.lineTo(150, 60); g.fill(); log("arcTo", at(188, 22), at(170, 40)); g.beginPath(); g.moveTo(10, 110); g.bezierCurveTo(20, 100, 40, 100, 50, 110); g.quadraticCurveTo(60, 120, 70, 110); g.stroke();
+  wipe();
+  for (const font of ["16px Arial", "bold 24px serif", "20px Liberation Mono"]) { g.font = font; const one = g.measureText("Hello, world"); log(font, one.width, four(one.actualBoundingBoxLeft), four(one.actualBoundingBoxRight), four(one.actualBoundingBoxAscent), four(one.actualBoundingBoxDescent), Math.round(one.fontBoundingBoxAscent), Math.round(one.fontBoundingBoxDescent)); }
+  for (const baseline of ["top", "hanging", "middle", "alphabetic", "ideographic", "bottom"]) { g.font = "40px Arial"; g.textBaseline = baseline; const one = g.measureText("Hxg"); log(baseline, four(one.actualBoundingBoxAscent), four(one.actualBoundingBoxDescent), Math.round(one.fontBoundingBoxAscent), Math.round(one.fontBoundingBoxDescent)); }
+  for (const side of ["left", "center", "right", "start", "end"]) { g.textAlign = side; const one = g.measureText("Hxg"); log(side, four(one.actualBoundingBoxLeft), four(one.actualBoundingBoxRight)); }
+  g.letterSpacing = "5px"; log("spaced", Math.round(g.measureText("Hxg").width)); log(g.measureText("").width);
+  // Where the letters of a text stand.
+  const ink = (draw) => { g.reset(); draw(); const { data } = g.getImageData(0, 0, 200, 120); let left = 200, right = -1, top = 120, bottom = -1; for (let y = 0; y < 120; y += 1) for (let x = 0; x < 200; x += 1) if (data[(y * 200 + x) * 4 + 3] > 100) { left = Math.min(left, x); right = Math.max(right, x); top = Math.min(top, y); bottom = Math.max(bottom, y); } return [left, right, top, bottom].map((one) => Math.round(one / 2) * 2); };
+  log("ink", ink(() => { g.font = "40px Arial"; g.fillText("HI", 20, 60); })); log("ink", ink(() => { g.font = "40px Arial"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText("HI", 100, 60); })); log("ink", ink(() => { g.font = "40px Arial"; g.fillText("HIHIHI", 20, 60, 60); })); log("ink", ink(() => { g.font = "40px Arial"; g.lineWidth = 4; g.strokeText("I", 20, 60); }));
+  log("shadow", ink(() => { g.shadowColor = "black"; g.shadowOffsetX = 50; g.shadowOffsetY = 20; g.fillRect(10, 10, 20, 20); })); log(at(70, 40), at(40, 40));
+  wipe();
+  g.fillRect(0, 0, 10, 10); log("file", canvas.toDataURL().slice(0, 40), canvas.toDataURL("image/jpeg").slice(0, 30), canvas.toDataURL("image/nonsense").slice(0, 22)); canvas.width = canvas.width; log("width", at(5, 5), canvas.width); canvas.setAttribute("height", 50); log(canvas.height, at(5, 5), at(5, 60)); small.width = 0; log(small.toDataURL()); attempt("empty", () => g.drawImage(small, 0, 0));
+  canvas.height = 120;
+  const load = (source) => new Promise((done, failed) => { const image = new Image(); image.onload = () => done(image); image.onerror = failed; image.src = source; });
+  (async () => {
+    g.fillStyle = "red"; g.fillRect(0, 0, 200, 120);
+    const image = await load(canvas.toDataURL()); g.reset(); g.drawImage(image, 0, 0, 20, 12); log("loaded", image.width, image.height, at(10, 6), at(30, 6));
+    const svg = await load("data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="blue"/></svg>')); g.drawImage(svg, 50, 0); log("svg", at(60, 10), at(75, 10));
+    const blob = await new Promise((done) => canvas.toBlob(done)); log("blob", blob.type, blob.size > 50); const bitmap = await createImageBitmap(blob); log("bitmap", bitmap.width, bitmap.height, String(bitmap)); g.drawImage(bitmap, 100, 0); log(at(110, 6), at(160, 10)); bitmap.close(); log(bitmap.width);
+    const part = await createImageBitmap(canvas, 50, 0, 20, 20, { resizeWidth: 40 }); log("part", part.width, part.height); const off = new OffscreenCanvas(4, 4); off.getContext("2d").fillRect(0, 0, 4, 4); const sent = off.transferToImageBitmap(); log("sent", sent.width, at(1, 1, off.getContext("2d"))); log((await off.convertToBlob()).type);
+    small.width = 8; small.height = 8; small.getContext("bitmaprenderer").transferFromImageBitmap(sent); log(small.toDataURL().length > 50);
+    await new Promise(requestAnimationFrame); log("done");
+  })();
+</script>

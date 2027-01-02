@@ -10,6 +10,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::Command;
 
 mod broken;
+mod canvas;
 mod fonts;
 mod hand;
 mod inner_text;

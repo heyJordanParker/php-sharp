@@ -1,0 +1,50 @@
+<!doctype html><meta charset="utf-8"><title>Databases</title>
+<script>
+  window.out = [];
+  const log = (...all) => out.push(all.map((one) => typeof one === "string" ? one : one === undefined ? "undefined" : JSON.stringify(one)).join(" "));
+  const attempt = async (name, run) => { try { const value = await run(); log(name, value === undefined ? "fine" : value); } catch (error) { log(name, error.name, error.constructor.name); } };
+  const over = (request) => new Promise((done, failed) => { request.onsuccess = () => done(request.result); request.onerror = (event) => { event.preventDefault(); event.stopPropagation(); failed(request.error); }; });
+  const closed = (transaction) => new Promise((done) => { for (const type of ["complete", "abort"]) transaction.addEventListener(type, () => done(type + (transaction.error ? " " + transaction.error.name : ""))); });
+  const walk = (request, each) => new Promise((done) => { const all = []; request.onsuccess = () => { const cursor = request.result; if (!cursor) return done(all); all.push(each(cursor)); }; });
+  (async () => {
+    log(typeof indexedDB, String(indexedDB), typeof IDBKeyRange, indexedDB.cmp(1, "a"), indexedDB.cmp([1, 2], [1]), indexedDB.cmp(new Date(5), 7), indexedDB.cmp("b", "b"));
+    await attempt("cmp", () => indexedDB.cmp({}, 1)); await attempt("version", () => indexedDB.open("x", 0));
+    const request = indexedDB.open("shop", 2);
+    log(request.readyState, String(request)); await attempt("early", () => request.result);
+    request.onupgradeneeded = (event) => {
+      const db = request.result; log("upgrade", event.oldVersion, event.newVersion, String(event), db.version, request.transaction.mode);
+      const people = db.createObjectStore("people", { keyPath: "id", autoIncrement: true }); people.createIndex("name", "name"); people.createIndex("mail", "mail", { unique: true }); people.createIndex("tags", "tags", { multiEntry: true }); people.createIndex("both", ["name", "age"]);
+      const plain = db.createObjectStore("plain"); plain.put("first", "one"); db.createObjectStore("numbered", { autoIncrement: true });
+      log([...db.objectStoreNames], db.objectStoreNames.contains("plain"), [...people.indexNames], people.keyPath, people.autoIncrement, plain.keyPath);
+      try { db.createObjectStore("plain"); } catch (error) { log(error.name); } try { people.createIndex("bad", "a b"); } catch (error) { log(error.name); }
+    };
+    const db = await over(request); log("open", db.name, db.version, request.transaction, db.objectStoreNames.length);
+    await attempt("outside", () => db.createObjectStore("late")); await attempt("unknown", () => db.transaction("nothing")); await attempt("mode", () => db.transaction("plain", "write"));
+    let t = db.transaction("people", "readwrite"), people = t.objectStore("people"); log(t.mode, [...t.objectStoreNames], String(t), String(people));
+    log("ids", await Promise.all([{ name: "Ann", age: 30, mail: "a@x", tags: ["new", "red"] }, { name: "Bob", age: 20, mail: "b@x", tags: ["red", "red"] }, { name: "Ann", age: 25, mail: "c@x" }, { id: 10, name: "Cat", mail: "d@x" }, { name: "Dan" }].map((one) => over(people.add(one)))), await closed(t));
+    await attempt("finished", () => people.get(1));
+    t = db.transaction(["people", "plain"]); people = t.objectStore("people");
+    log("get", await over(people.get(1)), await over(people.get(99)), await over(t.objectStore("plain").get("one"))); log("count", await over(people.count()), await over(people.count(IDBKeyRange.bound(2, 10))), await over(people.index("name").count("Ann")));
+    log("index", await over(people.index("mail").get("b@x")), await over(people.index("mail").getKey("c@x")), await over(people.index("tags").getAllKeys("red")), await over(people.index("tags").getAllKeys()), (await over(people.index("both").getAll())).map((one) => one.id));
+    log("all", (await over(people.getAll())).map((one) => one.id), await over(people.getAllKeys(IDBKeyRange.lowerBound(2, true))), await over(people.getAllKeys(null, 2)), (await over(people.index("name").getAll("Ann"))).length);
+    log("walk", await walk(people.openCursor(), (one) => { one.continue(); return [one.key, one.value.name]; })); log("back", await walk(people.index("name").openCursor(null, "prev"), (one) => { one.continue(); return [one.key, one.primaryKey]; }));
+    log("unique", await walk(people.index("name").openKeyCursor(null, "nextunique"), (one) => { one.continue(); return [one.key, one.primaryKey, one.value === undefined]; }), await walk(people.index("name").openKeyCursor(null, "prevunique"), (one) => { one.continue(); return [one.key, one.primaryKey]; }));
+    log("jump", await walk(people.openCursor(), (one) => { one.key === 1 ? one.continue(3) : one.advance(2); return one.key; }), await walk(people.openCursor(IDBKeyRange.upperBound(3)), (one) => { one.continue(); return one.key; }));
+    await attempt("readonly", () => people.add({}));
+    t = db.transaction("people", "readwrite"); people = t.objectStore("people");
+    await attempt("same key", () => over(people.add({ id: 1 }))); await attempt("same mail", () => over(people.put({ id: 2, mail: "a@x" }))); await attempt("no key", () => over(people.put({ id: {} }))); await attempt("extra key", () => people.put({}, 1)); await attempt("no clone", () => people.put({ run() {} }));
+    log("changed", await walk(people.openCursor(), (one) => { const now = one.value; if (now.name === "Dan") one.delete(); else { now.seen = true; one.update(now); } one.continue(); return one.key; })); log(await closed(t), (await over(db.transaction("people").objectStore("people").getAll())).map((one) => [one.id, one.seen]));
+    t = db.transaction("people", "readwrite"); people = t.objectStore("people"); people.clear(); people.put({ id: 77 }); const left = people.get(77); left.onerror = () => log("left", left.error.name); t.abort(); log("aborted", await closed(t), (await over(db.transaction("people").objectStore("people").getAllKeys())));
+    t = db.transaction("people", "readwrite"); t.objectStore("people").add({ id: 1 }); t.onerror = (event) => log("bubbled", event.target.error.name, event.target.source.name, event.currentTarget === t); log("failed", await closed(t));
+    const order = []; const first = db.transaction("plain", "readwrite"), second = db.transaction("plain", "readwrite"), other = db.transaction("people"); second.objectStore("plain").put(2, "k").onsuccess = () => order.push("second"); first.objectStore("plain").put(1, "k").onsuccess = () => { order.push("first"); first.objectStore("plain").put(3, "k").onsuccess = () => order.push("first again"); }; await Promise.all([closed(first), closed(second), closed(other)]); log(order, await over(db.transaction("plain").objectStore("plain").get("k")));
+    const deep = { when: new Date(5), map: new Map([["a", { b: 1 }]]), set: new Set([1, "x"]), bytes: new Uint8Array([1, 2, 3]), not: undefined, nan: NaN, big: 12n, low: -0, pattern: /a+/gi, list: [1, , 3], blob: new Blob(["hello"], { type: "text/plain" }) }; deep.self = deep;
+    await over(db.transaction("plain", "readwrite").objectStore("plain").put(deep, [1, "a"])); const back = await over(db.transaction("plain").objectStore("plain").get([1, "a"]));
+    log("deep", back.when.getTime(), back.when instanceof Date, back.map.get("a"), [...back.set], [...back.bytes], back.bytes instanceof Uint8Array, "not" in back, Object.is(back.nan, NaN), String(back.big), Object.is(back.low, -0), String(back.pattern), 1 in back.list, back.list.length, back.self === back, await back.blob.text(), back.blob.type, back !== deep);
+    t = db.transaction("numbered", "readwrite"); const numbered = t.objectStore("numbered"); log("numbered", await over(numbered.add("a")), await over(numbered.add("b", 5)), await over(numbered.add("c")), await over(numbered.add("d", new Date(1))), await over(numbered.getAllKeys())); numbered.delete(IDBKeyRange.bound(1, 5)); log(await closed(t), await over(db.transaction("numbered").objectStore("numbered").getAll()));
+    db.onversionchange = (event) => { log("versionchange", event.oldVersion, event.newVersion); db.close(); };
+    const more = indexedDB.open("shop", 3); more.onblocked = () => log("blocked"); more.onupgradeneeded = () => { const store = more.transaction.objectStore("people"); store.deleteIndex("both"); store.createIndex("seen", "id"); more.result.deleteObjectStore("plain"); }; const next = await over(more); log("next", next.version, [...next.objectStoreNames], [...next.transaction("people").objectStore("people").indexNames]); await attempt("closed", () => db.transaction("people"));
+    await attempt("older", () => over(indexedDB.open("shop", 1))); const broken = indexedDB.open("shop", 4); next.close(); broken.onupgradeneeded = () => { broken.result.createObjectStore("gone"); broken.transaction.abort(); }; await attempt("undone", () => over(broken));
+    const again = await over(indexedDB.open("shop")); log("again", again.version, [...again.objectStoreNames]); again.close(); log("list", await indexedDB.databases());
+    const removing = indexedDB.deleteDatabase("shop"); removing.onsuccess = (event) => log("deleted", event.oldVersion, event.newVersion, String(event), removing.result); await over(removing).catch(() => {}); await new Promise((done) => setTimeout(done, 20)); log("list", await indexedDB.databases()); log("done");
+  })().catch((error) => log("broke", error.name, error.message));
+</script>

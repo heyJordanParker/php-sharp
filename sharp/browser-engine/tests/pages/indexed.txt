@@ -1,0 +1,49 @@
+object [object IDBFactory] function -1 1 1 0
+cmp DataError DOMException
+version TypeError TypeError
+pending [object IDBOpenDBRequest]
+early InvalidStateError DOMException
+upgrade 0 2 [object IDBVersionChangeEvent] 2 versionchange
+["numbered","people","plain"] true ["both","mail","name","tags"] id true null
+ConstraintError
+SyntaxError
+open shop 2 null 3
+outside InvalidStateError DOMException
+unknown NotFoundError DOMException
+mode TypeError TypeError
+readwrite ["people"] [object IDBTransaction] [object IDBObjectStore]
+ids [1,2,3,10,11] complete
+finished TransactionInactiveError DOMException
+get {"name":"Ann","age":30,"mail":"a@x","tags":["new","red"],"id":1} undefined first
+count 5 3 2
+index {"name":"Bob","age":20,"mail":"b@x","tags":["red","red"],"id":2} 3 [1,2] [1,1,2] [3,1,2]
+all [1,2,3,10,11] [3,10,11] [1,2] 2
+walk [[1,"Ann"],[2,"Bob"],[3,"Ann"],[10,"Cat"],[11,"Dan"]]
+back [["Dan",11],["Cat",10],["Bob",2],["Ann",3],["Ann",1]]
+unique [["Ann",1,true],["Bob",2,true],["Cat",10,true],["Dan",11,true]] [["Dan",11],["Cat",10],["Bob",2],["Ann",1]]
+jump [1,3,11] [1,2,3]
+readonly ReadOnlyError DOMException
+same key ConstraintError DOMException
+same mail ConstraintError DOMException
+no key DataError DOMException
+extra key DataError DOMException
+no clone DataCloneError DOMException
+changed [1,2,3,10,11]
+complete [[1,true],[2,true],[3,true],[10,true]]
+left AbortError
+aborted abort [1,2,3,10]
+bubbled ConstraintError people true
+failed abort ConstraintError
+["first","first again","second"] 2
+deep 5 true {"b":1} [1,"x"] [1,2,3] true true true 12 true /a+/gi false 3 true hello text/plain true
+numbered 1 5 6 "1970-01-01T00:00:00.001Z" [1,5,6,"1970-01-01T00:00:00.001Z"]
+complete ["c","d"]
+versionchange 2 3
+next 3 ["numbered","people"] ["mail","name","seen","tags"]
+closed InvalidStateError DOMException
+older VersionError DOMException
+undone AbortError DOMException
+again 3 ["numbered","people"]
+list [{"name":"shop","version":3}]
+list []
+done

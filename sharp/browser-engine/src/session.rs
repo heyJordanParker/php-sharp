@@ -12,7 +12,7 @@ use crate::locate::{Step, described};
 use crate::page::{self, App, Fetched, Leave, Open, Page, Turn, from_base64};
 use crate::visitor::{Entry, Visitor};
 use crate::wire::{Call, Command, Reply, Wire};
-use crate::{fonts, natives, picture, scripts, watch};
+use crate::{canvas, fonts, natives, picture, scripts, watch};
 
 /// How long a page may keep a call, on the page's own time.
 const OPENING: f64 = 30_000.0;
@@ -122,6 +122,7 @@ impl Session {
             broken: None,
             watched: watched.clone(),
             fonts: fonts::all(),
+            canvases: canvas::Canvases::default(),
             frames: Vec::new(),
             closed: Vec::new(),
         };
@@ -163,6 +164,7 @@ impl Session {
         self.within = None;
         self.app.frames.clear();
         self.app.closed.clear();
+        self.app.canvases = canvas::Canvases::default();
         self.open = None;
     }
 
@@ -388,7 +390,7 @@ impl Session {
             }
             Command::Screenshot { at, full } => {
                 let id = at.map(|at| self.one(&at)).transpose()?;
-                self.call_here("chosen", &[])?;
+                self.call_here("shown", &[])?;
                 let page: *mut Page = self.page()?;
                 // SAFETY: the page is boxed, and drawing opens and closes none.
                 let page = unsafe { &mut *page };

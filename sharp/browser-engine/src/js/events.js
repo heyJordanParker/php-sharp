@@ -1,5 +1,8 @@
 // Events, and the one queue every task of a page runs in. `native` holds the functions src/natives.rs gives.
 
+// A page may put its own in the place of this one.
+const { Promise } = globalThis;
+
 // Promises go on as soon as no script runs any more, as after each listener of a click.
 const checkpoint = () => { if (!loop.busy) native.microtasks(); };
 function calling(run) { loop.busy += 1; try { return run(); } finally { loop.busy -= 1; checkpoint(); } }
@@ -254,6 +257,7 @@ function dispatch(target, event) {
     else for (let node = target; (node = node.parentNode);) path.push(node);
     if (path.at(-1) === document && event._type !== "load") { path.push(window); seen?.push(seen.at(-1)); }
   }
+  else for (let node = target; (node = node._above);) path.push(node);
   event._path = path;
   const activation = event._type === "click" && event instanceof events.MouseEvent ? activate(path) : null;
   const before = window.event;
@@ -350,7 +354,7 @@ function describe(value) {
   try { return JSON.stringify(value) ?? String(value); } catch { return String(value); }
 }
 
-const queueMicrotask = (run) => { Promise.resolve().then(() => { try { run(); } catch (error) { report(error); } }); };
+const queueMicrotask = (run) => { native.microtask(() => { try { run(); } catch (error) { report(error); } }); };
 const task = (run) => { loop.tasks.push({ run, order: loop.order += 1, world }); };
 
 function attempt(run) {
