@@ -75,6 +75,11 @@ fn extension_symbols() {
 }
 
 pub fn main() {
+    // The linked engine and compiler hold some 150,000 pointers the loader fills in at every start, packed here as
+    // php-http's are.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        println!("cargo:rustc-link-arg-bins=-Wl,-z,pack-relative-relocs");
+    }
     println!("cargo:rerun-if-changed=build.rs");
     extension_symbols();
 
