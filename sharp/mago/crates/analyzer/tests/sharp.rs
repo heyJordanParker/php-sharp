@@ -12006,12 +12006,12 @@ fn never_is_a_method_return_type() {
             ("src/App/Probe/Stopper.sharp", stopper),
             &[
                 (
-                    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/System/Process.sharp",
-                    include_str!("../../../../composer/library/Sharp/System/Process.sharp"),
+                    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/CommandLine/Process.sharp",
+                    include_str!("../../../../composer/library/Sharp/CommandLine/Process.sharp"),
                 ),
                 (
-                    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/System/ExitCode.sharp",
-                    include_str!("../../../../composer/library/Sharp/System/ExitCode.sharp"),
+                    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/CommandLine/ExitCode.sharp",
+                    include_str!("../../../../composer/library/Sharp/CommandLine/ExitCode.sharp"),
                 ),
             ]
         ),

@@ -6,8 +6,8 @@ require __DIR__ . '/program.inc';
 
 $library = dirname(__DIR__, 3) . '/sharp/composer/library/Sharp';
 $root = program_project('a-throw-from-the-library', 'vendor', [
-    'vendor/heyjordanparker/php-sharp-composer/library/Sharp/System/ExitCode.sharp' =>
-        file_get_contents("$library/System/ExitCode.sharp"),
+    'vendor/heyjordanparker/php-sharp-composer/library/Sharp/CommandLine/ExitCode.sharp' =>
+        file_get_contents("$library/CommandLine/ExitCode.sharp"),
     'app/Console/Status.sharp' => <<<'SHARP'
 namespace App.Console;
 
