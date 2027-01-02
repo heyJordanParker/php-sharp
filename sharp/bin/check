@@ -1381,6 +1381,32 @@ docker_run_runs_in_place_inside_its_image() {
     return 1
   fi
 }
+# Two runs of sharp/docker/run that start together on one machine build the image once, and a lock whose run is gone
+# does not hold the next run. It runs a copy of the script with a stub docker whose build takes a moment of work.
+docker_run_builds_an_image_once() {
+  local folder="$TMPDIR/docker-build-once" tree run1 run2
+  rm -rf "$folder"
+  tree="$folder/tree"
+  mkdir -p "$tree/sharp/docker/tools" "$tree/sharp/bin" "$folder/bin" "$folder/state/php-sharp/building-image"
+  cp "$root/sharp/docker/run" "$root/sharp/docker/Dockerfile" "$tree/sharp/docker/"
+  cp "$root/sharp/bin/network" "$tree/sharp/bin/"
+  cp "$root/sharp/docker/tools/Dockerfile" "$tree/sharp/docker/tools/"
+  # shellcheck disable=SC2016 # The script is the stub's, whose $ the shell must not expand.
+  printf '#!/bin/bash\ncase "$1 $2" in\n"image inspect") test -e %s/built || exit 1; [[ $3 == --format ]] && echo arm64 ;;\n"version --format") echo arm64 ;;\n"pull --quiet") exit 1 ;;\n"build --progress=plain") echo b >> %s/builds; for ((i = 0; i < 30000; i++)); do :; done; touch %s/built ;;\nesac\nexit 0\n' \
+    "$folder" "$folder" "$folder" > "$folder/bin/docker"
+  chmod +x "$folder/bin/docker"
+  # A lock left by a run that is gone.
+  echo 99999999 > "$folder/state/php-sharp/building-image/pid"
+  PATH="$folder/bin:$PATH" XDG_STATE_HOME="$folder/state" SHARP_CONTAINER='' "$tree/sharp/docker/run" true > /dev/null 2>&1 &
+  run1=$!
+  PATH="$folder/bin:$PATH" XDG_STATE_HOME="$folder/state" SHARP_CONTAINER='' "$tree/sharp/docker/run" true > /dev/null 2>&1 &
+  run2=$!
+  if ! wait "$run1" || ! wait "$run2" || [[ "$(wc -l < "$folder/builds")" -ne 2 || -e "$folder/state/php-sharp/building-image" ]]; then
+    printf 'docker_run_builds_an_image_once: two runs started together made %s builds, where one run makes 2, or one failed or left its lock.\n' \
+      "$(wc -l < "$folder/builds" 2> /dev/null || echo 0)" >&2
+    return 1
+  fi
+}
 # sharp/bin/jobs gives an x86_64 Linux machine every core, and every other 6 or its fewer, unless CARGO_BUILD_JOBS says.
 # It runs with a stub uname and getconf.
 jobs_suit_the_machine() {
@@ -2096,6 +2122,7 @@ gate_workflows() {
   step docker_run_pulls_first
   step docker_run_keeps_linux_builds_in_a_volume
   step docker_run_runs_in_place_inside_its_image
+  step docker_run_builds_an_image_once
   step jobs_suit_the_machine
   step build_mago_keeps_incremental_state_for_a_builder
   step release_notes
@@ -3003,11 +3030,11 @@ gate_upstream() {
 # Zend/zend_language_parser.h. No committed Cargo.lock names a local source, the fuzz crate's builds the workspace's
 # version of each package the two share, and each Cargo.lock is the text cargo writes.
 php_src_generated() {
-  sharp/docker/run scripts/dev/credits
-  sharp/docker/run scripts/dev/genfiles
-  sharp/docker/run scripts/gdb/debug_gdb_scripts_gen.php
-  sharp/docker/run Zend/zend_vm_gen.php
-  sharp/docker/run ext/tokenizer/tokenizer_data_gen.php
+  sharp/docker/run --buffered-writes scripts/dev/credits
+  sharp/docker/run --buffered-writes scripts/dev/genfiles
+  sharp/docker/run --buffered-writes scripts/gdb/debug_gdb_scripts_gen.php
+  sharp/docker/run --buffered-writes Zend/zend_vm_gen.php
+  sharp/docker/run --buffered-writes ext/tokenizer/tokenizer_data_gen.php
   gen_stub
 }
 # gen_stub.php reads PHP-Parser from build/PHP-Parser-<version>, the version it pins, and downloads it when that folder
@@ -3017,7 +3044,7 @@ gen_stub() {
   local version
   version=$(sed -n 's/^ *[$]version = "\(.*\)";$/\1/p' "$root/build/gen_stub.php")
   # shellcheck disable=SC2016 # The container's shell expands them.
-  sharp/docker/run sh -c '
+  sharp/docker/run --buffered-writes sh -c '
     if [ ! -d "/opt/PHP-Parser-$1" ]; then
       echo "The sharp/docker image carries no PHP-Parser $1, which build/gen_stub.php pins. Pin it in sharp/docker/tools/Dockerfile." >&2
       exit 1
@@ -3026,8 +3053,8 @@ gen_stub() {
     exec build/gen_stub.php -f --generate-optimizer-info --verify' sh "$version"
 }
 builtins() {
-  sharp/docker/run sharp/bin/builtins --self-test
-  sharp/docker/run sharp/bin/builtins
+  sharp/docker/run --buffered-writes sharp/bin/builtins --self-test
+  sharp/docker/run --buffered-writes sharp/bin/builtins
 }
 sharp_kinds() {
   sharp/docker/run php sharp/mago/scripts/regen-sharp-kinds.php Zend/zend_ast.h Zend/zend_language_parser.h \
@@ -3116,7 +3143,7 @@ generated_without_build_output() {
   step unchanged_by cargo_lock_files
   step unchanged_by php_src_generated
   # sharp/bin/native is PHP, which can't hand itself to the recorder, so its run is recorded here.
-  step unchanged_by sharp/bin/record sharp/bin/native -- sharp/docker/run sharp/bin/native
+  step unchanged_by sharp/bin/record sharp/bin/native -- sharp/docker/run --buffered-writes sharp/bin/native
   step unchanged_by builtins
   step sharp_kinds
 }

@@ -291,8 +291,14 @@ crates_vendor() {
   copy="/tmp/sharp-vendor/$(basename "$folder")-$key"
   if [[ ! -d $copy ]]; then
     mkdir -p /tmp/sharp-vendor
-    temporaries+=("$copy.part.$$")
-    cp -R "$folder/vendor" "$copy.part.$$"
+    temporaries+=("$copy.part.$$" "$copy.tree.$$")
+    # The files the index names are written from git's objects: a read of each file through the Mac's mount costs 3.6
+    # ms, and the 6,845 files of one folder took 24.5 s to copy where this takes 9.3 s. The key above hashes the same
+    # index, so the copy holds what its name says, and its files equal the folder's.
+    git -C "$root" ls-files -z -- "${folder#"$root"/}/vendor" \
+      | git -C "$root" checkout-index -z --stdin --prefix="$copy.tree.$$/"
+    mv "$copy.tree.$$/${folder#"$root"/}/vendor" "$copy.part.$$"
+    rm -r "$copy.tree.$$"
     find "$copy.part.$$" -exec touch -h -t 200001010000 {} +
     mv "$copy.part.$$" "$copy"
   fi
