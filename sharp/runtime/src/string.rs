@@ -1526,6 +1526,11 @@ pub fn str_pad(text: &[u8], length: i64, pad: &[u8], side: i64) -> Result<Vec<u8
     }
     // Each copy after the first doubles what is written, which stays whole pads until the last.
     let fill = |padded: &mut Vec<u8>, count: usize| {
+        // A pad of one byte is one fill.
+        if let [byte] = *pad {
+            padded.resize(padded.len() + count, byte);
+            return;
+        }
         let (start, end) = (padded.len(), padded.len() + count);
         padded.extend_from_slice(&pad[..count.min(pad.len())]);
         while padded.len() < end {
