@@ -562,8 +562,7 @@ pub(crate) fn analyze_function_like_when<'ctx, 'ast, 'arena>(
         function_like_metadata.type_resolution_context.as_deref().cloned().unwrap_or_default(),
     );
 
-    let mut artifacts =
-        AnalysisArtifacts::new().with_variable_definedness_targets(parent_artifacts.variable_definedness_targets());
+    let mut artifacts = AnalysisArtifacts::new();
     // A lambda's hidden variables are named apart from those of the body around it, which a message may still name.
     artifacts.last_hidden_variable = parent_artifacts.last_hidden_variable.clone();
     if context.dialect.is_sharp()
@@ -795,8 +794,6 @@ pub(crate) fn analyze_function_like_when<'ctx, 'ast, 'arena>(
     parent_artifacts.expression_types.extend(std::mem::take(&mut artifacts.expression_types));
     parent_artifacts.inferred_type_arguments.extend(std::mem::take(&mut artifacts.inferred_type_arguments));
     parent_artifacts.named_arguments.extend(std::mem::take(&mut artifacts.named_arguments));
-    parent_artifacts.variable_definedness.extend(std::mem::take(&mut artifacts.variable_definedness));
-    parent_artifacts.resolved_method_calls.append(&mut artifacts.resolved_method_calls);
     parent_artifacts.call_targets.extend(std::mem::take(&mut artifacts.call_targets));
     parent_artifacts.member_calls.extend(std::mem::take(&mut artifacts.member_calls));
     parent_artifacts.own_member_classes.extend(std::mem::take(&mut artifacts.own_member_classes));

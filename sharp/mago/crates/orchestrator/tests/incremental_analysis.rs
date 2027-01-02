@@ -335,7 +335,7 @@ fn a_restored_service_rechecks_only_what_changed_and_matches_a_full_analysis() {
         db.update(FileId::new(b"src/a.php"), Cow::Owned(edit.as_bytes().to_vec()));
         let mut restored = make_service(&db);
         assert!(
-            restored.restore(&objects, root, b"key", None, &CanonicalFolders::default()).expect("the state restores"),
+            restored.restore(&objects, root, b"key", &CanonicalFolders::default()).expect("the state restores"),
             "{edit}"
         );
         let incremental = restored.analyze_incremental(None).expect("the recheck runs");
@@ -361,9 +361,7 @@ fn state_under_another_key_or_cut_short_restores_nothing() {
 
     let mut restored = make_service(&db);
 
-    assert!(
-        !restored.restore(&objects, root, b"another", None, &CanonicalFolders::default()).expect("the restore runs")
-    );
+    assert!(!restored.restore(&objects, root, b"another", &CanonicalFolders::default()).expect("the restore runs"));
     let path = std::fs::read_dir(store.path().join("pack"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -371,7 +369,7 @@ fn state_under_another_key_or_cut_short_restores_nothing() {
         .expect("the store holds one pack");
     let bytes = std::fs::read(&path).unwrap();
     std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
-    assert!(!restored.restore(&objects, root, b"key", None, &CanonicalFolders::default()).expect("the restore runs"));
+    assert!(!restored.restore(&objects, root, b"key", &CanonicalFolders::default()).expect("the restore runs"));
     assert!(!restored.is_initialized());
 }
 
@@ -433,7 +431,7 @@ fn a_stored_service_encodes_again_only_the_parts_an_edit_changed_and_restores_wh
         }
         let mut service = make_service(&db);
         assert!(
-            service.restore(&objects, root, b"key", None, &CanonicalFolders::default()).expect("the state restores"),
+            service.restore(&objects, root, b"key", &CanonicalFolders::default()).expect("the state restores"),
             "{name}"
         );
         service.analyze_incremental(None).expect("the recheck runs");
@@ -451,7 +449,7 @@ fn a_stored_service_encodes_again_only_the_parts_an_edit_changed_and_restores_wh
         encodings.push((name, parts, encoded));
         let mut restored = make_service(&db);
         assert!(
-            restored.restore(&objects, root, b"key", None, &CanonicalFolders::default()).expect("the state restores"),
+            restored.restore(&objects, root, b"key", &CanonicalFolders::default()).expect("the state restores"),
             "{name}"
         );
         let clean = make_service(&db).analyze().expect("the clean analysis runs").issues;
@@ -497,7 +495,7 @@ fn a_restored_service_stores_the_tree_it_was_restored_from() {
     let root = service.persist(b"key", 0, &objects).expect("the state is stored");
 
     let mut restored = make_service(&db);
-    assert!(restored.restore(&objects, root, b"key", None, &CanonicalFolders::default()).expect("the state restores"));
+    assert!(restored.restore(&objects, root, b"key", &CanonicalFolders::default()).expect("the state restores"));
     let again = restored.persist(b"key", 0, &objects).expect("the state is stored again");
 
     assert_eq!(again, root);

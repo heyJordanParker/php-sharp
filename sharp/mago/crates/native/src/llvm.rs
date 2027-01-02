@@ -180,7 +180,17 @@ const POWER: (Exception, &str) = (Exception::Overflow, "Integer raised to a nega
 ///
 /// Returns LLVM's message when it refuses the module or can't write the file.
 pub fn write_object(program: &Program, runtime: &Path, object: &Path, opt_level: u8) -> Result<bool, String> {
-    write(program, None, runtime, object, opt_level)
+    write(program, None, runtime, object, opt_level, false)
+}
+
+/// Writes `program` to `object` as a library the process that loads it runs, which takes a position-independent object
+/// and the C library of that process.
+///
+/// # Errors
+///
+/// As [`write_object`].
+pub fn write_library_object(program: &Program, runtime: &Path, object: &Path, opt_level: u8) -> Result<bool, String> {
+    write(program, None, runtime, object, opt_level, true)
 }
 
 /// Writes the object of a web program, which serves with `settings`, the bytes of its `server.json`.
@@ -195,19 +205,19 @@ pub fn write_web_object(
     object: &Path,
     opt_level: u8,
 ) -> Result<bool, String> {
-    write(program, Some(settings), runtime, object, opt_level)
+    write(program, Some(settings), runtime, object, opt_level, false)
 }
 
 /// The machine the executable runs on, and its target triple.
 /// Sets LLVM's own options once, before any code is written.
 static OPTIONS: std::sync::Once = std::sync::Once::new();
 
-fn machine() -> Result<(TargetTriple, TargetMachine), String> {
-    machine_at(3)
+fn machine(library: bool) -> Result<(TargetTriple, TargetMachine), String> {
+    machine_at(3, library)
 }
 
 /// As [`machine`], writing its code as `opt_level` asks.
-fn machine_at(opt_level: u8) -> Result<(TargetTriple, TargetMachine), String> {
+fn machine_at(opt_level: u8, library: bool) -> Result<(TargetTriple, TargetMachine), String> {
     Target::initialize_native(&InitializationConfig::default())?;
     OPTIONS.call_once(|| {
         let options = [c"sharp", c"-enable-tail-merge=false", c"-enable-misched=false", c"-enable-post-misched=false"]
@@ -221,7 +231,10 @@ fn machine_at(opt_level: u8) -> Result<(TargetTriple, TargetMachine), String> {
 
         TargetTriple::create(&format!("{architecture}-apple-macosx{MACOS}.0"))
     } else {
-        TargetTriple::create(&format!("{}-unknown-linux-musl", std::env::consts::ARCH))
+        // A library runs in a process of the C library its host links, which is glibc's.
+        let library_of = if library { "gnu" } else { "musl" };
+
+        TargetTriple::create(&format!("{}-unknown-linux-{library_of}", std::env::consts::ARCH))
     };
     let target = Target::from_triple(&triple).map_err(|message| message.to_string())?;
     let level = match opt_level {
@@ -231,8 +244,8 @@ fn machine_at(opt_level: u8) -> Result<(TargetTriple, TargetMachine), String> {
     };
     // The runtime is built for this one, and LLVM takes no function in that is for a processor that does more.
     let processor = if cfg!(target_arch = "x86_64") { "x86-64" } else { "generic" };
-    // A Linux executable stands at a fixed address, so its code names an address as a number.
-    let relocations = if cfg!(target_os = "macos") { RelocMode::PIC } else { RelocMode::Static };
+    // A Linux executable stands at a fixed address, so its code names an address as a number. A library stands anywhere.
+    let relocations = if cfg!(target_os = "macos") || library { RelocMode::PIC } else { RelocMode::Static };
     let machine = target
         .create_target_machine(&triple, processor, "", level, relocations, CodeModel::Default)
         .ok_or_else(|| format!("LLVM has no target machine for {triple}."))?;
@@ -303,8 +316,9 @@ fn write(
     runtime: &Path,
     object: &Path,
     opt_level: u8,
+    library: bool,
 ) -> Result<bool, String> {
-    let (triple, machine) = machine()?;
+    let (triple, machine) = machine_at(opt_level, library)?;
     let context = Context::create();
     let module = context.create_module("program");
     module.set_triple(&triple);
@@ -347,11 +361,53 @@ fn write(
         module.verify().map_err(|message| message.to_string())?;
     }
 
+    if library {
+        unversioned(&module);
+        if cfg!(target_os = "linux") {
+            atfork(&context, &module)?;
+        }
+    }
+
     let ending = traces.is_none();
     let listed = traces.map(trace::Traces::into_listed).unwrap_or_default();
-    units::write(module, &listed, runtime, object, opt_level)?;
+    units::write(module, &listed, runtime, object, opt_level, library)?;
 
     Ok(ending)
+}
+
+/// Gives a library the `pthread_atfork` the runtime calls, which the C library of the process that loads it keeps out of
+/// its shared object. It calls `__register_atfork`, which the C library does keep.
+fn atfork<'context>(context: &'context Context, module: &Module<'context>) -> Result<(), String> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    let int = context.i32_type();
+    let register =
+        module.add_function("__register_atfork", int.fn_type(&[pointer.into(); 4], false), Some(Linkage::External));
+    let function = module.add_function("pthread_atfork", int.fn_type(&[pointer.into(); 3], false), None);
+    let builder = context.create_builder();
+    builder.position_at_end(context.append_basic_block(function, "entry"));
+    let arguments: Vec<_> = function.get_param_iter().map(Into::into).chain([pointer.const_null().into()]).collect();
+    let registered = builder.build_call(register, &arguments, "registered").map_err(|error| error.to_string())?;
+    let result = registered.try_as_basic_value().basic().ok_or("__register_atfork gave no value.")?;
+    builder.build_return(Some(&result)).map_err(|error| error.to_string())?;
+
+    Ok(())
+}
+
+/// Renames each symbol of `module` whose name holds an `@`, which the linker of a library reads as a version, as `lambda@61`
+/// has it, to the same name with a `$` in its place.
+fn unversioned(module: &Module<'_>) {
+    let rename = |global: inkwell::values::GlobalValue<'_>| {
+        let name = global.get_name().to_string_lossy().into_owned();
+        if name.contains('@') {
+            global.set_name(&name.replace('@', "$"));
+        }
+    };
+    for function in module.get_functions() {
+        rename(function.as_global_value());
+    }
+    for global in module.get_globals() {
+        rename(global);
+    }
 }
 
 fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {

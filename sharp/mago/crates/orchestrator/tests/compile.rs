@@ -1364,7 +1364,7 @@ fn restored(
     )
     .recording_work();
     let folders = mago_database::membership::CanonicalFolders::default();
-    assert!(restored.restore(objects, root, b"key", None, &folders).expect("the restore runs"), "the state restores");
+    assert!(restored.restore(objects, root, b"key", &folders).expect("the restore runs"), "the state restores");
 
     restored
 }

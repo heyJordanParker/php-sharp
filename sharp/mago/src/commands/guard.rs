@@ -188,7 +188,6 @@ impl GuardCommand {
         let orchestrator_init_start = trace_enabled.then(Instant::now);
 
         let mut orchestrator = create_orchestrator(&configuration, color_choice, true, false);
-        orchestrator.add_exclude_patterns(configuration.host_files.iter());
         if let Some(mode) = cli_mode {
             orchestrator.config.guard_settings.mode = mode;
         }

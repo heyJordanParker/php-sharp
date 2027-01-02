@@ -1,6 +1,6 @@
 [package]
 name = "mago-extension"
-description = "Runs the extension hosts of Mago inside it, on the PHP# engine."
+description = "Finds the analyzers of a PHP# project's checks folder."
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -13,10 +13,4 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-mago-database = { workspace = true }
-mago-engine = { workspace = true }
-mago-extension-api = { workspace = true }
-mago-hash = { workspace = true }
-rayon = { workspace = true }
-tracing = { workspace = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }

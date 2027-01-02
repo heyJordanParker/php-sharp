@@ -2,7 +2,7 @@
 //!
 //! The project's settings are its `composer.json`'s, read as Composer reads them: `require.php` is the PHP version,
 //! `autoload` and `autoload-dev` name the sources, `autoload.exclude-from-classmap` what they leave out, and
-//! `extra.sharp` holds `server` and `extension-hosts`. A `mago.toml` is refused, naming where its first setting moved.
+//! `extra.sharp` holds `server`. A `mago.toml` is refused, naming where its first setting moved.
 //!
 //! # Effective precedence (lowest → highest)
 //!
@@ -56,14 +56,12 @@ use toml_edit::Array;
 use toml_edit::DocumentMut;
 use toml_edit::Item;
 
-use crate::config::extension::ExtensionHostConfiguration;
 use crate::config::parser::ParserConfiguration;
 use crate::config::server::ServerConfiguration;
 use crate::config::source::SourceConfiguration;
 use crate::consts::*;
 use crate::error::Error;
 
-pub mod extension;
 pub mod parser;
 pub mod server;
 pub mod source;
@@ -114,8 +112,8 @@ pub fn process_environment() -> Environment {
     environment
 }
 
-/// The variables of the process that name the home folder and the folder of mago's cache, alone, so a test finds the
-/// extension SDK the machine installed and reads no `MAGO_*` override.
+/// The variables of the process that name the home folder and the folder of mago's cache, alone, so a test reads no
+/// `MAGO_*` override.
 #[cfg(test)]
 pub(crate) fn test_environment() -> Environment {
     const KEPT: [&str; 3] = ["HOME", "XDG_CACHE_HOME", "LOCALAPPDATA"];
@@ -172,7 +170,7 @@ pub struct CliOverrides {
 /// The main configuration structure for Mago CLI.
 ///
 /// Aggregates all settings: top-level scalars (`php-version`, `threads`, …) plus
-/// the parser's, the extension hosts' and the server's settings.
+/// the parser's and the server's settings.
 ///
 /// Loaded by [`Configuration::load`]; see the [module-level documentation](self) for the
 /// full precedence order.
@@ -233,13 +231,6 @@ pub struct Configuration {
     #[serde(default = "default_source_configuration")]
     pub source: SourceConfiguration,
 
-    /// External extension host pools keyed by a stable local name.
-    ///
-    /// Each entry starts a pool of identical worker processes. Every process
-    /// advertises the same logical extensions to Mago.
-    #[serde(default)]
-    pub extension_hosts: BTreeMap<String, ExtensionHostConfiguration>,
-
     /// Parser configuration.
     ///
     /// Controls how PHP code is parsed, including lexer-level settings
@@ -247,12 +238,6 @@ pub struct Configuration {
     /// if not specified in the config file.
     #[serde(default)]
     pub parser: ParserConfiguration,
-
-    /// The file of each enabled extension host, relative to the workspace, which the analysis reads as a source and
-    /// the linter, the formatter and the guard leave out.
-    #[serde(skip)]
-    #[schemars(skip)]
-    pub host_files: Vec<String>,
 
     /// The folders `composer.json`'s `autoload-dev` names, the project's tests, which only `sharp test` checks and
     /// compiles, as only `cargo test` builds a crate's tests.
@@ -325,8 +310,7 @@ impl Configuration {
     /// `composer.json` places, and its `[source]` paths, includes and excludes as written.
     ///
     /// `cli_overrides` holds the command-line flags. `--allow-unsupported-php-version` and `--no-version-check` only
-    /// ever turn their setting on, and `--no-extensions` turns every extension host off after its settings are
-    /// checked. `environment` holds the `MAGO_*` overrides, and the configuration keeps it.
+    /// ever turn their setting on, `environment` holds the `MAGO_*` overrides, and the configuration keeps it.
     pub fn load(cli_overrides: CliOverrides, environment: Environment) -> Result<Configuration, Error> {
         let workspace_dir = cli_overrides.workspace.clone().unwrap_or_else(|| CURRENT_DIR.to_path_buf());
 
@@ -401,12 +385,6 @@ impl Configuration {
         configuration.normalize()?;
 
         configuration.environment = environment;
-        // A run with no extension host reads the same sources, the hosts' files and their SDK, as a run with them, so
-        // the two analyze and compile one project.
-        configuration.read_hosts_code();
-        if cli_overrides.no_extensions {
-            configuration.extension_hosts.clear();
-        }
         configuration.cli_overrides = cli_overrides;
 
         Ok(configuration)
@@ -443,7 +421,7 @@ impl Configuration {
     /// names, each folder and file of `autoload` and `autoload-dev` as the sources, `autoload.exclude-from-classmap` as
     /// what the sources leave out, the vendor folder, when it exists, as code the sources call, even inside a source
     /// folder, as Composer's class map leaves it out of a `./` folder,
-    /// and `extra.sharp`'s `server` and `extension-hosts`. A project that names no source builds the project shape,
+    /// and `extra.sharp`'s `server`. A project that names no source builds the project shape,
     /// `app` and `tests`. A named path that doesn't exist is no source, as Composer skips it.
     fn read_composer_json(&mut self, workspace: &Path, manifest: &Value) -> Result<(), Error> {
         if let Some(name) = manifest.get("name").and_then(Value::as_str) {
@@ -516,10 +494,6 @@ impl Configuration {
         if let Some(server) = manifest.pointer("/extra/sharp/server") {
             self.server = serde_json::from_value(server.clone())
                 .map_err(|e| Error::ParseConfigFile { path: file.clone(), source: Box::new(e) })?;
-        }
-        if let Some(hosts) = manifest.pointer("/extra/sharp/extension-hosts") {
-            self.extension_hosts = serde_json::from_value(hosts.clone())
-                .map_err(|e| Error::ParseConfigFile { path: file, source: Box::new(e) })?;
         }
 
         Ok(())
@@ -598,9 +572,7 @@ impl Configuration {
             allow_unsupported_php_version: false,
             no_version_check: false,
             source: SourceConfiguration::from_workspace(workspace),
-            extension_hosts: BTreeMap::new(),
             parser: ParserConfiguration::default(),
-            host_files: Vec::new(),
             test_paths: Vec::new(),
             project: Value::Null,
             is_sharp_toml_project: false,
@@ -743,59 +715,9 @@ impl Configuration {
 
         self.source.normalize()?;
 
-        for (name, host) in &mut self.extension_hosts {
-            host.normalize(name, &self.source.workspace).map_err(Error::InvalidExtensionHostConfiguration)?;
-        }
         self.server.normalize(&self.source.workspace).map_err(Error::InvalidServerConfiguration)?;
 
         Ok(())
-    }
-}
-
-impl Configuration {
-    /// Reads the code of each enabled extension host, spec section 5. The project runs a host's file and each PHP# file
-    /// of its code folder, which the host's file requires, so each is a source of the analysis whatever `excludes` or
-    /// `[source] paths` say: its calls are uses, and its issues report as any source's do, and a PHP# one compiles for
-    /// the hosts before they start. The linter, the formatter and the guard leave them out. A host's code finds the
-    /// analysis SDK, `Sharp.Analysis`, in the standard library.
-    fn read_hosts_code(&mut self) {
-        if !self.extension_hosts.values().any(|host| host.enabled) {
-            return;
-        }
-
-        let workspace = self.source.workspace.clone();
-        let files: Vec<String> = self
-            .extension_hosts
-            .iter()
-            .filter(|(_, host)| host.enabled)
-            .flat_map(|(name, host)| {
-                let file = host.directory().join(&host.file);
-                let sharp = crate::extensions::host_source_files(name, host)
-                    .into_iter()
-                    .filter(|code| code.extension().is_some_and(|extension| extension == "sharp"));
-                file.is_file().then_some(file).into_iter().chain(sharp).collect::<Vec<_>>()
-            })
-            .filter_map(|file| Some(file.strip_prefix(&workspace).ok()?.to_string_lossy().replace('\\', "/")))
-            .collect();
-        for file in files {
-            self.source.excludes.retain(|excluded| excluded.trim_start_matches("./") != file);
-            // A host's folder may keep its rules' fixtures under an exclude, which are no code of the host.
-            let excluded = self.source.excludes.iter().any(|excluded| {
-                let excluded = excluded.trim_start_matches("./").trim_end_matches('/');
-                file.starts_with(&format!("{excluded}/"))
-            });
-            if excluded {
-                continue;
-            }
-            let covered = self.source.paths.iter().any(|path| {
-                let path = path.trim_start_matches("./").trim_end_matches('/');
-                path.is_empty() || path == "." || file == path || file.starts_with(&format!("{path}/"))
-            });
-            if !covered {
-                self.source.paths.push(file.clone());
-            }
-            self.host_files.push(file);
-        }
     }
 }
 
@@ -855,86 +777,19 @@ mod tests {
     }
 
     /// The configuration of a project whose `composer.json` holds `manifest`, in `directory`, loaded with no
-    /// environment but a cache folder, where a project with an extension host has sharp write the SDK its analysis
-    /// reads.
-    fn load_manifest(directory: &Path, manifest: &str, no_extensions: bool) -> Result<Configuration, Error> {
+    /// environment but a cache folder.
+    fn load_manifest(directory: &Path, manifest: &str) -> Result<Configuration, Error> {
         fs::write(directory.join("composer.json"), manifest).unwrap();
         let cache = std::env::temp_dir().join("mago-config-tests-cache");
         Configuration::load(
-            CliOverrides { workspace: Some(directory.to_path_buf()), no_extensions, ..Default::default() },
+            CliOverrides { workspace: Some(directory.to_path_buf()), ..Default::default() },
             environment(&[("XDG_CACHE_HOME", &cache)]),
         )
     }
 
     /// The configuration of a project whose `composer.json`'s `extra.sharp` is `sharp`.
     fn load_sharp(directory: &Path, sharp: &str) -> Result<Configuration, Error> {
-        load_manifest(directory, &format!("{{\"extra\": {{\"sharp\": {sharp}}}}}"), false)
-    }
-
-    #[test]
-    fn extension_hosts_resolve_from_the_project_folder() {
-        let (_directory, directory) = folder();
-
-        let configuration = load_sharp(
-            &directory,
-            r#"{"extension-hosts": {"php": {"file": "vendor/acme/host.php", "request-timeout-ms": 1234,
-                "environment": {"APP_ENV": "test"}, "ini": {"memory_limit": "2G"}}}}"#,
-        )
-        .unwrap();
-        let host = &configuration.extension_hosts["php"];
-        let directory = directory.canonicalize().unwrap();
-
-        assert_eq!(host.directory(), directory);
-        assert_eq!(
-            host.host_file("php"),
-            mago_extension::HostFile {
-                name: "php".to_owned(),
-                file: directory.join("vendor/acme/host.php"),
-                deadline: std::time::Duration::from_millis(1234),
-                backstop: std::time::Duration::from_millis(12340),
-                environment: [("APP_ENV".to_owned(), "test".to_owned())].into(),
-                ini: [("memory_limit".to_owned(), "2G".to_owned())].into(),
-            }
-        );
-    }
-
-    #[test]
-    fn enabled_extension_host_requires_a_file() {
-        let (_directory, directory) = folder();
-
-        for no_extensions in [false, true] {
-            let error =
-                load_manifest(&directory, r#"{"extra": {"sharp": {"extension-hosts": {"php": {}}}}}"#, no_extensions)
-                    .expect_err("enabled extension without a file should fail, under --no-extensions too");
-
-            assert!(matches!(error, Error::InvalidExtensionHostConfiguration(_)));
-            assert!(
-                error
-                    .to_string()
-                    .contains("extension host `php` must name the PHP file that registers its worker in `file`")
-            );
-        }
-    }
-
-    #[test]
-    fn disabled_extension_host_may_omit_its_file() {
-        let (_directory, directory) = folder();
-
-        let configuration = load_sharp(&directory, r#"{"extension-hosts": {"php": {"enabled": false}}}"#).unwrap();
-
-        assert!(!configuration.extension_hosts["php"].enabled);
-    }
-
-    /// A configuration that starts a host with `command`, as before hosts ran inside mago, fails to load naming the
-    /// option, so its upgrade step is plain.
-    #[test]
-    fn an_extension_host_that_sets_a_command_fails_to_load_naming_it() {
-        let (_directory, directory) = folder();
-
-        let error = load_sharp(&directory, r#"{"extension-hosts": {"php": {"command": ["php", "worker.php"]}}}"#)
-            .expect_err("a host with a command should fail to load");
-
-        assert!(error.to_string().contains("unknown field `command`"), "{error}");
+        load_manifest(directory, &format!("{{\"extra\": {{\"sharp\": {sharp}}}}}"))
     }
 
     #[test]
@@ -1016,7 +871,6 @@ mod tests {
             r#"{"require": {"php": "^8.3"}, "autoload": {"psr-4": {"App\\": "app/", "Lib\\": ["lib/", "more/"]},
                 "classmap": ["legacy/"], "files": ["helpers.php"], "exclude-from-classmap": ["legacy/old/"]},
                 "autoload-dev": {"psr-4": {"Tests\\": "tests/"}}}"#,
-            false,
         )
         .unwrap();
 
@@ -1041,7 +895,7 @@ mod tests {
         let (_directory, directory) = folder();
         fs::create_dir(directory.join("vendor")).unwrap();
 
-        let configuration = load_manifest(&directory, r#"{"autoload": {"classmap": ["./"]}}"#, false).unwrap();
+        let configuration = load_manifest(&directory, r#"{"autoload": {"classmap": ["./"]}}"#).unwrap();
 
         assert_eq!(configuration.source.paths, ["."]);
         assert_eq!(configuration.source.includes[0], "vendor");
@@ -1055,7 +909,7 @@ mod tests {
             fs::create_dir(directory.join(path)).unwrap();
         }
 
-        let configuration = load_manifest(&directory, "{}", false).unwrap();
+        let configuration = load_manifest(&directory, "{}").unwrap();
 
         assert_eq!(configuration.source.paths, ["app"]);
         assert_eq!(configuration.test_paths, ["tests"]);
@@ -1081,7 +935,7 @@ mod tests {
     }
 
     /// A project's `sharp.toml` holds its settings: the sources are `app/` and the tests `tests/` with no map, and
-    /// `exclude`, `[server]` and `[extension-hosts.<name>]` are the ones `composer.json` held.
+    /// `exclude` and `[server]` are the ones `composer.json` held.
     #[test]
     fn a_sharp_toml_holds_the_settings_of_the_project() {
         let (_directory, directory) = folder();
@@ -1096,9 +950,6 @@ exclude = ["app/Generated/"]
 
 [server]
 listen = "127.0.0.1:9000"
-
-[extension-hosts.php]
-enabled = false
 "#,
             Some(r#"{"require": {"php": "^8.4"}}"#),
         )
@@ -1108,7 +959,6 @@ enabled = false
         assert_eq!(configuration.test_paths, ["tests"]);
         assert_eq!(configuration.source.excludes[0], "app/Generated/");
         assert_eq!(configuration.server.listen, "127.0.0.1:9000");
-        assert!(!configuration.extension_hosts["php"].enabled);
         assert_eq!(configuration.php_version, "8.4".parse().unwrap());
     }
 
@@ -1141,7 +991,7 @@ enabled = false
 
         let message = error.to_string();
         assert!(message.contains("lints"), "{message}");
-        assert!(message.contains("workspace, server, extension-hosts"), "{message}");
+        assert!(message.contains("workspace, server"), "{message}");
     }
 
     /// A `composer.json` beside a `sharp.toml` keeps what Composer installs and the `autoload` Laravel reads, and refuses
@@ -1338,7 +1188,7 @@ fn deleted_key(table: &toml::Table, content: &str) -> Option<String> {
 fn setting_line(name: &str, value: &toml::Value) -> String {
     match name {
         "server" => "Move [server] to composer.json's extra.sharp.server.".to_owned(),
-        "extension-hosts" => "Move extension-hosts to composer.json's extra.sharp.extension-hosts.".to_owned(),
+        "extension-hosts" => "PHP# has no extension hosts. Write a check in the project's checks/ folder.".to_owned(),
         "php-version" => "Move php-version to composer.json's require.php.".to_owned(),
         "source" => "Move source to composer.json's autoload.psr-4.".to_owned(),
         "version" | "version-drift-fail-level" => {
@@ -1360,9 +1210,9 @@ fn setting_line(name: &str, value: &toml::Value) -> String {
 }
 
 /// Moves the `mago.toml` in `workspace` into its `sharp.toml`, or into its `composer.json` when it has none, as
-/// `sharp format` does once. Into `sharp.toml` go `[server]`, `extension-hosts` and `[source]`'s excludes. Into
+/// `sharp format` does once. Into `sharp.toml` go `[server]` and `[source]`'s excludes. Into
 /// `composer.json` go `php-version`, to `require.php`, unless that names one, `[source]`'s paths to `autoload.classmap` and its excludes to
-/// `autoload.exclude-from-classmap`, and `[server]` and `extension-hosts` to `extra.sharp`, then deletes `mago.toml`.
+/// `autoload.exclude-from-classmap`, and `[server]` to `extra.sharp`, then deletes `mago.toml`.
 /// Gives a line for each setting it dropped, naming it, and none when the project has no `mago.toml`.
 ///
 /// # Errors
@@ -1404,7 +1254,7 @@ fn moved_sharp_toml(table: &toml::Table, text: &str) -> Result<(String, Vec<Stri
     let mut dropped = Vec::new();
     for (name, value) in table {
         match name.as_str() {
-            "server" | "extension-hosts" => {
+            "server" => {
                 if document.contains_key(name) {
                     dropped.push(format!("Dropped [{name}] from mago.toml: {file} already has one."));
                     continue;
@@ -1476,7 +1326,7 @@ fn moved_manifest(workspace: &Path, table: &toml::Table, mut manifest: Value) ->
                     manifest["require"]["php"] = Value::String(format!("^{}", value.as_str().unwrap_or_default()));
                 }
             }
-            "server" | "extension-hosts" => manifest["extra"]["sharp"][name.as_str()] = json(value)?,
+            "server" => manifest["extra"]["sharp"][name.as_str()] = json(value)?,
             "source" => {
                 for (key, entries) in value.as_table().into_iter().flatten() {
                     let paths: Vec<&str> =

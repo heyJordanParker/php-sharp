@@ -1,19 +1,13 @@
 //! Plugin registry for managing and dispatching to providers and hooks.
 
-use std::sync::Arc;
-use std::sync::OnceLock;
-
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::metadata::property::PropertyMetadata;
-use mago_codex::reference::SymbolReferences;
 use mago_codex::ttype::union::TUnion;
 use mago_database::file::File;
-use mago_names::ResolvedNames;
 use mago_reporting::IssueCollection;
-use mago_span::Span;
 use mago_syntax::cst::Class;
 use mago_syntax::cst::Enum;
 use mago_syntax::cst::Expression;
@@ -32,24 +26,7 @@ use mago_word::concat_word;
 
 use crate::artifacts::AnalysisArtifacts;
 use crate::context::block::BlockContext;
-use crate::external::AfterFileAnalysisResult;
-use crate::external::BeforeAnalysisResult;
-use crate::external::CodebaseScanFile;
-use crate::external::CodebaseScanPlan;
-use crate::external::DeclarationRefinement;
-use crate::external::EffectivePropertyType;
-use crate::external::ExternalAnalysisSession;
-use crate::external::ExternalAnalyzer;
-use crate::external::ExternalAnalyzerCapabilities;
-use crate::external::ExternalAnalyzerError;
-use crate::external::ExternalAnalyzerHandle;
-use crate::external::FileAnalysisSnapshot;
-use crate::external::ForwardedCall;
-use crate::external::NodeAnalysisRequirements;
-use crate::external::PropertyAccessKind;
-use crate::invocation::EffectiveCallableSignature;
 use crate::invocation::Invocation;
-use crate::plugin::PluginError;
 use crate::plugin::context::HookContext;
 use crate::plugin::context::InvocationInfo;
 use crate::plugin::context::ProviderContext;
@@ -90,24 +67,8 @@ pub struct ProviderResult {
     pub issues: Vec<ReportedIssue>,
 }
 
-fn optional_external_hint<T>(operation: &'static str, result: Result<T, Arc<ExternalAnalyzerError>>) -> T
-where
-    T: Default,
-{
-    match result {
-        Ok(value) => value,
-        Err(error) => {
-            tracing::warn!(operation, error = %error, "External analyzer provider failed; using native analysis fallback.");
-            T::default()
-        }
-    }
-}
-
 #[derive(Default)]
 pub struct PluginRegistry {
-    external_analyzer: Option<Arc<ExternalAnalyzerHandle>>,
-    external_capabilities: OnceLock<ExternalAnalyzerCapabilities>,
-    project_sources: Vec<String>,
     function_exact: WordMap<Vec<usize>>,
     function_prefix: Vec<(Word, usize)>,
     function_namespace: Vec<(Word, usize)>,
@@ -150,8 +111,6 @@ pub struct PluginRegistry {
 impl std::fmt::Debug for PluginRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PluginRegistry")
-            .field("external_analyzer", &self.external_analyzer.is_some())
-            .field("external_capabilities", &self.external_capabilities.get())
             .field("function_providers", &self.function_providers.len())
             .field("method_providers", &self.method_providers.len())
             .field("program_hooks", &self.program_hooks.len())
@@ -178,271 +137,6 @@ impl std::fmt::Debug for PluginRegistry {
 }
 
 impl PluginRegistry {
-    /// Attaches worker-backed analyzer plugins to this registry.
-    pub fn set_external_analyzer(&mut self, analyzer: Arc<ExternalAnalyzerHandle>) {
-        self.external_analyzer = Some(analyzer);
-    }
-
-    /// Names the project's own source paths a scoped run loads as context, so external
-    /// codebase-scan hooks read them as they read the analyzed files.
-    pub fn set_project_sources(&mut self, paths: Vec<String>) {
-        self.project_sources = paths;
-    }
-
-    /// Completes concurrent external analyzer initialization before file analysis.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when a worker fails to initialize or advertises invalid capabilities.
-    pub fn prepare_external_analyzer(&self) -> PluginResult<()> {
-        let Some(analyzer) = self.external_analyzer.as_deref() else {
-            return Ok(());
-        };
-
-        analyzer.prepare().map_err(PluginError::from)?;
-        let capabilities = analyzer.read(|analyzer| analyzer.capabilities()).map_err(PluginError::from)?;
-        let _capabilities = self.external_capabilities.set(capabilities);
-        Ok(())
-    }
-
-    #[inline]
-    fn has_external_capability(&self, capability: fn(&ExternalAnalyzerCapabilities) -> bool) -> bool {
-        self.external_analyzer.is_some() && self.external_capabilities.get().is_none_or(capability)
-    }
-
-    #[inline]
-    #[must_use]
-    pub(crate) fn has_external_method_call_analysis_hooks(&self) -> bool {
-        self.has_external_capability(|capabilities| capabilities.method_call_analysis)
-    }
-
-    /// Completes external initialization and returns its in-memory source stubs.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when a worker fails to initialize or returns invalid initialization data.
-    pub fn external_initialization_files(&self) -> PluginResult<Vec<File>> {
-        self.prepare_external_analyzer()?;
-        self.external_analyzer
-            .as_deref()
-            .map(ExternalAnalyzerHandle::initialization_files)
-            .transpose()
-            .map(Option::unwrap_or_default)
-            .map_err(PluginError::from)
-    }
-
-    /// Returns compiled host-file selectors for enabled external codebase-scan hooks.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the external analyzer cannot initialize or a hook advertises an invalid path pattern.
-    pub fn external_codebase_scan_plan(&self) -> PluginResult<Option<CodebaseScanPlan>> {
-        self.prepare_external_analyzer()?;
-        let plan = self
-            .external_analyzer
-            .as_deref()
-            .map(|analyzer| analyzer.with(ExternalAnalyzer::codebase_scan_plan))
-            .transpose()
-            .map(Option::flatten)
-            .map_err(PluginError::from)?;
-        plan.map(|plan| plan.with_project_sources(&self.project_sources)).transpose().map_err(PluginError::from)
-    }
-
-    /// Replaces each external worker's selected codebase-scan source state and returns the
-    /// declaration refinements its hooks describe.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when a worker cannot accept or validate the snapshot sequence.
-    pub fn run_external_codebase_scan(&self, files: Vec<CodebaseScanFile>) -> PluginResult<Vec<DeclarationRefinement>> {
-        self.external_analyzer
-            .as_deref()
-            .map(|analyzer| analyzer.with(|analyzer| analyzer.run_codebase_scan(files)))
-            .transpose()
-            .map(|result| result.unwrap_or_default())
-            .map_err(PluginError::from)
-    }
-
-    /// Whether an external analyzer runs, so an analysis gives its hooks an [`ExternalAnalysisSession`].
-    #[inline]
-    #[must_use]
-    pub fn has_external_analyzer(&self) -> bool {
-        self.external_analyzer.is_some()
-    }
-
-    /// Creates the immutable external-plugin context for one frozen codebase generation.
-    #[must_use]
-    pub fn create_external_analysis_session(
-        &self,
-        files: impl IntoIterator<Item = Arc<File>>,
-    ) -> Option<ExternalAnalysisSession> {
-        self.external_analyzer.as_ref()?;
-        Some(ExternalAnalysisSession::from_files(files))
-    }
-
-    /// Returns whether any enabled external plugin subscribed to per-file completion.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the external analyzer cannot be initialized.
-    pub fn has_external_after_file_analysis_hooks(&self) -> PluginResult<bool> {
-        self.external_analyzer
-            .as_deref()
-            .map(|analyzer| analyzer.read(|analyzer| analyzer.capabilities().after_file_analysis))
-            .transpose()
-            .map(Option::unwrap_or_default)
-            .map_err(PluginError::from)
-    }
-
-    /// Returns the syntax targets and embedded data requested by enabled external analyzer hooks.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the external analyzer cannot be initialized.
-    pub fn external_node_analysis_requirements(&self) -> PluginResult<Option<NodeAnalysisRequirements>> {
-        self.external_analyzer
-            .as_deref()
-            .map(|analyzer| analyzer.read(ExternalAnalyzer::node_analysis_requirements))
-            .transpose()
-            .map(Option::flatten)
-            .map_err(PluginError::from)
-    }
-
-    /// Returns whether any enabled external plugin subscribed to whole-project completion.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the external analyzer cannot be initialized.
-    pub fn has_external_after_analysis_hooks(&self) -> PluginResult<bool> {
-        self.external_analyzer
-            .as_deref()
-            .map(|analyzer| analyzer.read(|analyzer| analyzer.capabilities().after_analysis))
-            .transpose()
-            .map(Option::unwrap_or_default)
-            .map_err(PluginError::from)
-    }
-
-    /// Runs enabled external hooks after the codebase is frozen and before file analysis starts.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when an external hook cannot be dispatched or returns an invalid response.
-    pub fn run_external_before_analysis_hooks(
-        &self,
-        codebase: &CodebaseMetadata,
-        session: Option<&ExternalAnalysisSession>,
-    ) -> PluginResult<BeforeAnalysisResult> {
-        self.external_analyzer
-            .as_deref()
-            .zip(session)
-            .map(|(analyzer, session)| analyzer.with(|analyzer| analyzer.run_before_analysis_hooks(codebase, session)))
-            .transpose()
-            .map(Option::unwrap_or_default)
-            .map_err(PluginError::from)
-    }
-
-    /// Runs enabled external hooks for one completed file analysis.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when an external hook cannot be dispatched or returns an invalid response.
-    pub fn run_external_after_file_analysis_hooks(
-        &self,
-        file: &File,
-        program: &Program<'_>,
-        resolved_names: &ResolvedNames<'_>,
-        artifacts: &AnalysisArtifacts,
-        codebase: &CodebaseMetadata,
-        session: Option<&ExternalAnalysisSession>,
-    ) -> PluginResult<AfterFileAnalysisResult> {
-        self.external_analyzer
-            .as_deref()
-            .zip(session)
-            .map(|(analyzer, session)| {
-                analyzer.with(|analyzer| {
-                    analyzer.run_after_file_analysis_hooks(file, program, resolved_names, artifacts, codebase, session)
-                })
-            })
-            .transpose()
-            .map(Option::unwrap_or_default)
-            .map_err(PluginError::from)
-    }
-
-    /// Runs enabled external after-file hooks for a batch of completed analyses.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when an external hook cannot be dispatched or returns an invalid response.
-    pub fn run_external_after_file_analysis_batch_hooks(
-        &self,
-        files: &[Arc<FileAnalysisSnapshot>],
-        codebase: &CodebaseMetadata,
-        session: Option<&ExternalAnalysisSession>,
-    ) -> PluginResult<AfterFileAnalysisResult> {
-        self.external_analyzer
-            .as_deref()
-            .zip(session)
-            .map(|(analyzer, session)| {
-                analyzer.with(|analyzer| analyzer.run_after_file_analysis_batch_hooks(files, codebase, session))
-            })
-            .transpose()
-            .map(Option::unwrap_or_default)
-            .map_err(PluginError::from)
-    }
-
-    /// Runs enabled external hooks for the final merged analysis result.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when an external hook cannot be dispatched or returns an invalid response.
-    pub fn run_external_after_analysis_hooks(
-        &self,
-        result: &crate::analysis_result::AnalysisResult,
-        external_references: &SymbolReferences,
-        late_references: &SymbolReferences,
-        files: &[Arc<FileAnalysisSnapshot>],
-        codebase: &CodebaseMetadata,
-        session: Option<&ExternalAnalysisSession>,
-    ) -> PluginResult<IssueCollection> {
-        self.external_analyzer
-            .as_deref()
-            .zip(session)
-            .map(|(analyzer, session)| {
-                analyzer.with(|analyzer| {
-                    analyzer.run_after_analysis_hooks(
-                        result,
-                        external_references,
-                        late_references,
-                        files,
-                        codebase,
-                        session,
-                    )
-                })
-            })
-            .transpose()
-            .map(Option::unwrap_or_default)
-            .map_err(PluginError::from)
-    }
-
-    /// Runs the external hosts' worker reducers once for the analysis of `session`, after every worker ran its hooks on
-    /// every file, and gives the issues they reported.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when a reducer fails or reports an issue that names no file the analysis holds.
-    pub fn run_external_worker_reducers(
-        &self,
-        session: Option<&ExternalAnalysisSession>,
-    ) -> PluginResult<IssueCollection> {
-        self.external_analyzer
-            .as_deref()
-            .zip(session)
-            .map(|(analyzer, session)| analyzer.with(|analyzer| analyzer.run_worker_reducers(session)))
-            .transpose()
-            .map(Option::unwrap_or_default)
-            .map_err(PluginError::from)
-    }
-
     #[inline]
     #[must_use]
     pub fn new() -> Self {
@@ -809,13 +503,12 @@ impl PluginRegistry {
     #[must_use]
     pub fn has_property_initialization_providers(&self) -> bool {
         !self.property_initialization_providers.is_empty()
-            || self.has_external_capability(|capabilities| capabilities.property_initialization)
     }
 
     #[inline]
     #[must_use]
     pub fn has_issue_filter_hooks(&self) -> bool {
-        !self.issue_filter_hooks.is_empty() || self.has_external_capability(|capabilities| capabilities.issue_filters)
+        !self.issue_filter_hooks.is_empty()
     }
 
     #[inline]
@@ -1298,81 +991,7 @@ impl PluginRegistry {
         indices
     }
 
-    #[inline]
-    #[must_use]
-    pub(crate) fn may_have_callable_signature_provider(&self, function_like: &FunctionLikeIdentifier) -> bool {
-        if self.external_analyzer.is_none() {
-            return false;
-        }
-
-        match function_like {
-            FunctionLikeIdentifier::Function(_) => {
-                self.has_external_capability(|capabilities| capabilities.function_signatures)
-            }
-            FunctionLikeIdentifier::Method(_, _) => {
-                self.has_external_capability(|capabilities| capabilities.method_signatures)
-            }
-            FunctionLikeIdentifier::Closure(_) => false,
-        }
-    }
-
-    /// Requests an external provider's effective callable signature before argument analysis.
-    ///
-    /// Provider failures are logged and preserve the native callable signature.
-    pub fn get_function_like_callable_signature<'ctx>(
-        &self,
-        codebase: &'ctx CodebaseMetadata,
-        source_file: &'ctx File,
-        artifacts: &AnalysisArtifacts,
-        function_like: &FunctionLikeIdentifier,
-        invocation: &Invocation<'ctx, '_, '_>,
-        external_session: Option<&ExternalAnalysisSession>,
-    ) -> Option<EffectiveCallableSignature> {
-        let (analyzer, session) = self.external_analyzer.as_deref().zip(external_session)?;
-
-        match function_like {
-            FunctionLikeIdentifier::Function(name)
-                if self.has_external_capability(|capabilities| capabilities.function_signatures) =>
-            {
-                optional_external_hint(
-                    "function callable-signature provider",
-                    analyzer.with(|analyzer| {
-                        analyzer.get_function_callable_signature(
-                            name.as_bytes(),
-                            invocation,
-                            artifacts,
-                            source_file,
-                            codebase,
-                            session,
-                        )
-                    }),
-                )
-            }
-            FunctionLikeIdentifier::Method(class, method)
-                if self.has_external_capability(|capabilities| capabilities.method_signatures) =>
-            {
-                optional_external_hint(
-                    "method callable-signature provider",
-                    analyzer.with(|analyzer| {
-                        analyzer.get_method_callable_signature(
-                            class.as_bytes(),
-                            method.as_bytes(),
-                            invocation,
-                            artifacts,
-                            source_file,
-                            codebase,
-                            session,
-                        )
-                    }),
-                )
-            }
-            _ => None,
-        }
-    }
-
     /// Returns a provider result for a function or method invocation.
-    ///
-    /// External provider failures are logged and preserve the native return type.
     pub fn get_function_like_return_type<'ctx>(
         &self,
         codebase: &'ctx CodebaseMetadata,
@@ -1381,7 +1000,6 @@ impl PluginRegistry {
         artifacts: &AnalysisArtifacts,
         function_like: &FunctionLikeIdentifier,
         invocation: &Invocation<'ctx, '_, '_>,
-        external_session: Option<&ExternalAnalysisSession>,
     ) -> Option<ProviderResult> {
         match function_like {
             FunctionLikeIdentifier::Function(name) => Some(self.get_function_return_type(
@@ -1391,7 +1009,6 @@ impl PluginRegistry {
                 artifacts,
                 name.as_bytes(),
                 invocation,
-                external_session,
             )),
             FunctionLikeIdentifier::Method(class_name, method_name) => Some(self.get_method_return_type(
                 codebase,
@@ -1401,15 +1018,12 @@ impl PluginRegistry {
                 *class_name,
                 method_name.as_bytes(),
                 invocation,
-                external_session,
             )),
             _ => None,
         }
     }
 
     /// Returns the first applicable function return-type provider result.
-    ///
-    /// External provider failures are logged and preserve the native return type.
     pub fn get_function_return_type<'ctx>(
         &self,
         codebase: &'ctx CodebaseMetadata,
@@ -1418,7 +1032,6 @@ impl PluginRegistry {
         artifacts: &AnalysisArtifacts,
         function_name: &[u8],
         invocation: &Invocation<'ctx, '_, '_>,
-        external_session: Option<&ExternalAnalysisSession>,
     ) -> ProviderResult {
         let indices = self.get_function_provider_indices(function_name);
         let mut all_issues = Vec::new();
@@ -1436,33 +1049,10 @@ impl PluginRegistry {
             all_issues.extend(provider_context.take_issues());
         }
 
-        let return_type = if self.has_external_capability(|capabilities| capabilities.function_return_types) {
-            self.external_analyzer.as_deref().zip(external_session).and_then(|(analyzer, session)| {
-                optional_external_hint(
-                    "function return-type provider",
-                    analyzer.with(|analyzer| {
-                        analyzer.get_function_return_type(
-                            function_name,
-                            invocation,
-                            artifacts,
-                            source_file,
-                            codebase,
-                            session,
-                            block_context.scope.get_function_like_identifier(),
-                        )
-                    }),
-                )
-            })
-        } else {
-            None
-        };
-
-        ProviderResult { return_type, issues: all_issues }
+        ProviderResult { return_type: None, issues: all_issues }
     }
 
     /// Returns the first applicable method return-type provider result.
-    ///
-    /// External provider failures are logged and preserve the native return type.
     pub fn get_method_return_type<'ctx>(
         &self,
         codebase: &'ctx CodebaseMetadata,
@@ -1472,7 +1062,6 @@ impl PluginRegistry {
         class_name: Word,
         method_name: &[u8],
         invocation: &Invocation<'ctx, '_, '_>,
-        external_session: Option<&ExternalAnalysisSession>,
     ) -> ProviderResult {
         let indices = self.get_method_provider_indices(codebase, class_name, method_name);
         let mut all_issues = Vec::new();
@@ -1495,96 +1084,7 @@ impl PluginRegistry {
             all_issues.extend(provider_context.take_issues());
         }
 
-        let return_type = if self.has_external_capability(|capabilities| capabilities.method_return_types) {
-            self.external_analyzer.as_deref().zip(external_session).and_then(|(analyzer, session)| {
-                optional_external_hint(
-                    "method return-type provider",
-                    analyzer.with(|analyzer| {
-                        analyzer.get_method_return_type(
-                            class_name.as_bytes(),
-                            method_name,
-                            invocation,
-                            artifacts,
-                            source_file,
-                            codebase,
-                            session,
-                            block_context.scope.get_function_like_identifier(),
-                        )
-                    }),
-                )
-            })
-        } else {
-            None
-        };
-
-        ProviderResult { return_type, issues: all_issues }
-    }
-
-    #[inline]
-    #[must_use]
-    pub(crate) fn may_have_property_type_provider(&self) -> bool {
-        self.has_external_capability(|capabilities| capabilities.property_types)
-    }
-
-    #[inline]
-    #[must_use]
-    pub(crate) fn may_have_class_initializer_provider(&self) -> bool {
-        self.has_external_capability(|capabilities| capabilities.class_initializers)
-    }
-
-    /// Requests an external provider's effective magic-property contract.
-    ///
-    /// Provider failures are logged and preserve native property resolution.
-    pub(crate) fn get_property_type(
-        &self,
-        codebase: &CodebaseMetadata,
-        class: Word,
-        property: &[u8],
-        access: PropertyAccessKind,
-        receiver_type: &TUnion,
-        span: Span,
-        external_session: Option<&ExternalAnalysisSession>,
-    ) -> Option<EffectivePropertyType> {
-        if !self.has_external_capability(|capabilities| capabilities.property_types) {
-            return None;
-        }
-
-        self.external_analyzer.as_deref().zip(external_session).and_then(|(analyzer, session)| {
-            optional_external_hint(
-                "property type provider",
-                analyzer.with(|analyzer| {
-                    analyzer.get_property_type(class, property, access, receiver_type, span, codebase, session)
-                }),
-            )
-        })
-    }
-
-    /// Requests the call an external provider says a magic method or property forwards to.
-    ///
-    /// Provider failures are logged and preserve native magic-call resolution.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn get_forwarded_call(
-        &self,
-        codebase: &CodebaseMetadata,
-        source_file: &File,
-        class: Word,
-        member: &[u8],
-        property: bool,
-        receiver_type: &TUnion,
-        external_session: Option<&ExternalAnalysisSession>,
-    ) -> Option<ForwardedCall> {
-        if !self.has_external_capability(|capabilities| capabilities.call_forwarding) {
-            return None;
-        }
-
-        self.external_analyzer.as_deref().zip(external_session).and_then(|(analyzer, session)| {
-            optional_external_hint(
-                "call forwarding provider",
-                analyzer.with(|analyzer| {
-                    analyzer.get_forwarded_call(class, member, property, receiver_type, source_file, codebase, session)
-                }),
-            )
-        })
+        ProviderResult { return_type: None, issues: all_issues }
     }
 
     #[inline]
@@ -1600,15 +1100,12 @@ impl PluginRegistry {
     }
 
     /// Checks whether any registered provider considers a property initialized.
-    ///
-    /// External provider failures are logged and preserve native initialization analysis.
     pub fn is_property_initialized(
         &self,
         codebase: &CodebaseMetadata,
         source_file: &File,
         class_metadata: &ClassLikeMetadata,
         property_metadata: &PropertyMetadata,
-        external_session: Option<&ExternalAnalysisSession>,
     ) -> bool {
         for provider in &self.property_initialization_providers {
             if provider.is_property_initialized(class_metadata, property_metadata) {
@@ -1616,56 +1113,7 @@ impl PluginRegistry {
             }
         }
 
-        if !self.has_external_capability(|capabilities| capabilities.property_initialization) {
-            return false;
-        }
-
-        self.external_analyzer
-            .as_deref()
-            .zip(external_session)
-            .map(|(analyzer, session)| {
-                optional_external_hint(
-                    "property initialization provider",
-                    analyzer.with(|analyzer| {
-                        analyzer.is_property_initialized(
-                            class_metadata.name,
-                            property_metadata,
-                            source_file,
-                            codebase,
-                            session,
-                        )
-                    }),
-                )
-            })
-            .unwrap_or(false)
-    }
-
-    /// Returns framework lifecycle methods that initialize properties on `class_metadata`.
-    ///
-    /// External provider failures are logged and preserve native initialization analysis.
-    pub fn get_class_initializers(
-        &self,
-        codebase: &CodebaseMetadata,
-        source_file: &File,
-        class_metadata: &ClassLikeMetadata,
-        external_session: Option<&ExternalAnalysisSession>,
-    ) -> WordSet {
-        if !self.has_external_capability(|capabilities| capabilities.class_initializers) {
-            return WordSet::default();
-        }
-
-        self.external_analyzer
-            .as_deref()
-            .zip(external_session)
-            .map(|(analyzer, session)| {
-                optional_external_hint(
-                    "class initializer provider",
-                    analyzer.with(|analyzer| {
-                        analyzer.get_class_initializers(class_metadata, source_file, codebase, session)
-                    }),
-                )
-            })
-            .unwrap_or_default()
+        false
     }
 
     fn get_function_assertion_provider_indices(&self, name: &[u8]) -> Vec<usize> {
@@ -1731,8 +1179,6 @@ impl PluginRegistry {
     }
 
     /// Returns assertions for a function or method invocation.
-    ///
-    /// External provider failures are logged and preserve native assertion analysis.
     pub fn get_function_like_assertions<'ctx>(
         &self,
         codebase: &'ctx CodebaseMetadata,
@@ -1741,7 +1187,6 @@ impl PluginRegistry {
         artifacts: &AnalysisArtifacts,
         function_like: &FunctionLikeIdentifier,
         invocation: &Invocation<'ctx, '_, '_>,
-        external_session: Option<&ExternalAnalysisSession>,
     ) -> Option<InvocationAssertions> {
         match function_like {
             FunctionLikeIdentifier::Function(name) => self.get_function_assertions(
@@ -1751,7 +1196,6 @@ impl PluginRegistry {
                 artifacts,
                 name.as_bytes(),
                 invocation,
-                external_session,
             ),
             FunctionLikeIdentifier::Method(class_name, method_name) => self.get_method_assertions(
                 codebase,
@@ -1761,15 +1205,12 @@ impl PluginRegistry {
                 *class_name,
                 method_name.as_bytes(),
                 invocation,
-                external_session,
             ),
             _ => None,
         }
     }
 
     /// Get assertions for a function invocation from registered providers.
-    ///
-    /// External provider failures are logged and preserve native assertion analysis.
     pub fn get_function_assertions<'ctx>(
         &self,
         codebase: &'ctx CodebaseMetadata,
@@ -1778,10 +1219,8 @@ impl PluginRegistry {
         artifacts: &AnalysisArtifacts,
         function_name: &[u8],
         invocation: &Invocation<'ctx, '_, '_>,
-        external_session: Option<&ExternalAnalysisSession>,
     ) -> Option<InvocationAssertions> {
-        let may_have_external = self.has_external_capability(|capabilities| capabilities.function_assertions);
-        if self.function_assertion_providers.is_empty() && !may_have_external {
+        if self.function_assertion_providers.is_empty() {
             return None;
         }
 
@@ -1800,31 +1239,10 @@ impl PluginRegistry {
             }
         }
 
-        if !may_have_external {
-            return None;
-        }
-
-        self.external_analyzer.as_deref().zip(external_session).and_then(|(analyzer, session)| {
-            optional_external_hint(
-                "function assertion provider",
-                analyzer.with(|analyzer| {
-                    analyzer.get_function_assertions(
-                        function_name,
-                        invocation,
-                        artifacts,
-                        source_file,
-                        codebase,
-                        session,
-                        block_context.scope.get_function_like_identifier(),
-                    )
-                }),
-            )
-        })
+        None
     }
 
     /// Get assertions for a method invocation from registered providers.
-    ///
-    /// External provider failures are logged and preserve native assertion analysis.
     pub fn get_method_assertions<'ctx>(
         &self,
         codebase: &'ctx CodebaseMetadata,
@@ -1834,10 +1252,8 @@ impl PluginRegistry {
         class_name: Word,
         method_name: &[u8],
         invocation: &Invocation<'ctx, '_, '_>,
-        external_session: Option<&ExternalAnalysisSession>,
     ) -> Option<InvocationAssertions> {
-        let may_have_external = self.has_external_capability(|capabilities| capabilities.method_assertions);
-        if self.method_assertion_providers.is_empty() && !may_have_external {
+        if self.method_assertion_providers.is_empty() {
             return None;
         }
 
@@ -1859,27 +1275,7 @@ impl PluginRegistry {
             }
         }
 
-        if !may_have_external {
-            return None;
-        }
-
-        self.external_analyzer.as_deref().zip(external_session).and_then(|(analyzer, session)| {
-            optional_external_hint(
-                "method assertion provider",
-                analyzer.with(|analyzer| {
-                    analyzer.get_method_assertions(
-                        class_name.as_bytes(),
-                        method_name,
-                        invocation,
-                        artifacts,
-                        source_file,
-                        codebase,
-                        session,
-                        block_context.scope.get_function_like_identifier(),
-                    )
-                }),
-            )
-        })
+        None
     }
 
     fn get_function_throw_provider_indices(&self, name: &[u8]) -> Vec<usize> {
@@ -2028,14 +1424,8 @@ impl PluginRegistry {
     ///
     /// # Errors
     ///
-    /// Returns an error when a native hook fails or an external issue batch cannot be filtered.
-    pub fn filter_issues(
-        &self,
-        file: &File,
-        issues: IssueCollection,
-        codebase: &CodebaseMetadata,
-        session: Option<&ExternalAnalysisSession>,
-    ) -> PluginResult<IssueCollection> {
+    /// Returns an error when a hook fails.
+    pub fn filter_issues(&self, file: &File, issues: IssueCollection) -> PluginResult<IssueCollection> {
         let mut filtered = IssueCollection::default();
         if self.issue_filter_hooks.is_empty() {
             filtered = issues;
@@ -2056,14 +1446,6 @@ impl PluginRegistry {
             }
         }
 
-        if filtered.is_empty() || !self.has_external_capability(|capabilities| capabilities.issue_filters) {
-            return Ok(filtered);
-        }
-
-        let Some((analyzer, session)) = self.external_analyzer.as_deref().zip(session) else {
-            return Ok(filtered);
-        };
-
-        analyzer.with(|analyzer| analyzer.filter_issues(file, filtered, codebase, session)).map_err(PluginError::from)
+        Ok(filtered)
     }
 }

@@ -41,8 +41,6 @@ use std::sync::OnceLock;
 use std::sync::PoisonError;
 
 use mago_allocator::LocalArena;
-use mago_analyzer::external::ExternalAnalyzer;
-use mago_analyzer::external::ExternalAnalyzerHandle;
 use mago_analyzer::plugin::PluginRegistry;
 use mago_analyzer::plugin::create_registry_with_plugins;
 use mago_codex::metadata::CodebaseMetadata;
@@ -443,21 +441,6 @@ impl<'cfg> Orchestrator<'cfg> {
         }))
     }
 
-    /// Adds worker-backed analyzer plugins before an analysis service is created.
-    pub fn set_external_analyzer(&self, analyzer: ExternalAnalyzer) {
-        self.set_external_analyzer_handle(Arc::new(ExternalAnalyzerHandle::ready(analyzer)));
-    }
-
-    /// Adds an analyzer that is initializing concurrently with the codebase pipeline.
-    pub fn set_external_analyzer_handle(&self, analyzer: Arc<ExternalAnalyzerHandle>) {
-        let mut registry =
-            create_registry_with_plugins(&self.config.analyzer_plugins, self.config.disable_default_analyzer_plugins);
-        registry.set_external_analyzer(analyzer);
-        registry.set_project_sources(self.context_paths.clone());
-        let result = self.plugin_registry.set(Arc::new(registry));
-        debug_assert!(result.is_ok(), "analyzer plugin registry was initialized before external plugins were attached");
-    }
-
     /// Adds additional exclusion patterns to the orchestrator's configuration.
     ///
     /// These patterns will be used when loading the database to exclude files and directories
@@ -536,10 +519,7 @@ impl<'cfg> Orchestrator<'cfg> {
             loader = loader.with_stdin_override(name, content);
         }
 
-        let mut result = loader.load().map_err(OrchestratorError::Database)?;
-        self.add_external_initialization_files(&mut result)?;
-
-        Ok(result)
+        loader.load().map_err(OrchestratorError::Database)
     }
 
     /// Lists every file [`Self::load_database`] reads from `workspace` with the `includes` list, each with its
@@ -560,7 +540,7 @@ impl<'cfg> Orchestrator<'cfg> {
     ///
     /// # Errors
     ///
-    /// Returns [`OrchestratorError`] when a listed file can't be read or the extension hosts fail to initialize.
+    /// Returns [`OrchestratorError`] when a listed file can't be read.
     pub fn load_listed<'borrow>(
         &'borrow self,
         workspace: &'cfg Path,
@@ -570,29 +550,7 @@ impl<'cfg> Orchestrator<'cfg> {
         'borrow: 'cfg,
     {
         let loader = DatabaseLoader::new(self.database_configuration(workspace, true));
-        let mut result = loader.load_listed(listing).map_err(OrchestratorError::Database)?;
-        self.add_external_initialization_files(&mut result)?;
-
-        Ok(result)
-    }
-
-    /// Adds to `database` the in-memory source stubs the extension hosts give once they initialize, as
-    /// [`Self::load_database`] adds them to the files it loads. It adds none while no analyzer plugin registry exists,
-    /// as before [`Self::set_external_analyzer_handle`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`OrchestratorError`] when a host fails to initialize or gives invalid initialization data.
-    pub fn add_external_initialization_files(&self, database: &mut Database<'_>) -> Result<(), OrchestratorError> {
-        if let Some(registry) = self.plugin_registry.get() {
-            let files = registry.external_initialization_files().map_err(OrchestratorError::from)?;
-            database.reserve(files.len());
-            for file in files {
-                database.add(file);
-            }
-        }
-
-        Ok(())
+        loader.load_listed(listing).map_err(OrchestratorError::Database)
     }
 
     /// The configuration [`Self::load_database`] reads the files of `workspace` by, the files of the `includes` list

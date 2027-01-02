@@ -1,5 +1,5 @@
 //! A project's check reads the app and never runs it, so a build compiles the check's own files alone: each place a
-//! file of an extension host would load a class of the app is the error `check-runs-the-app`.
+//! file of the `checks/` folder would run a class of the app is the error `check-runs-the-app`.
 
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
@@ -25,10 +25,13 @@ use crate::context::Context;
 /// The folder of the project's packages, whose classes a check may run.
 const PACKAGES: &[u8] = b"vendor/";
 
-/// Refuses each place the analyzed file, one of an extension host's, runs a class of the app.
+/// The folder of the project's checks.
+const CHECKS: &str = "checks/";
+
+/// Refuses each place the analyzed file, one of the checks', runs a class of the app.
 pub(crate) fn check_runs_app(context: &mut Context<'_, '_>, program: &Program<'_>) {
     let file = String::from_utf8_lossy(&context.source_file.name);
-    if !context.settings.extension_host_files.iter().any(|held| *held == file) {
+    if !file.starts_with(CHECKS) {
         return;
     }
 
@@ -53,7 +56,7 @@ struct Uses<'walk, 'ctx, 'arena> {
 
 impl Uses<'_, '_, '_> {
     /// Whether the class `name` resolves to is the app's own: a file of the project holds it, outside the standard
-    /// library, the packages and the hosts' folders.
+    /// library, the packages and the checks' folder.
     fn is_of_the_app<T>(&self, name: &T) -> bool
     where
         T: HasSpan,
@@ -72,7 +75,7 @@ impl Uses<'_, '_, '_> {
 
         !file.as_bytes().starts_with(PACKAGES)
             && !self.context.settings.project_packages.iter().any(|folder| file.starts_with(folder.as_str()))
-            && !self.context.settings.extension_host_files.iter().any(|held| *held == file)
+            && !file.starts_with(CHECKS)
     }
 
     /// Records `class`, or its `member`, when an expression that names it runs it.

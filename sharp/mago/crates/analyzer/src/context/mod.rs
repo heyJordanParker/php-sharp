@@ -39,7 +39,6 @@ use crate::context::assertion::AssertionContext;
 use crate::context::block::BlockContext;
 use crate::expression::binary::utils::display_operand;
 use crate::expression::is_refused_type;
-use crate::external::ExternalAnalysisSession;
 use crate::plugin::PluginRegistry;
 use crate::settings::Settings;
 
@@ -74,7 +73,6 @@ pub struct Context<'ctx, 'arena> {
     pub(super) collector: Collector<'ctx, 'arena, LocalArena>,
     pub(super) statement_span: Span,
     pub(super) plugin_registry: &'ctx PluginRegistry,
-    pub(super) external_analysis_session: Option<&'ctx ExternalAnalysisSession>,
     pub(super) additional_symbol_references: Option<&'ctx SymbolReferences>,
     /// The patterns of the PHP# `is` and `match` forms being analyzed, each with the `is` written before it, so a
     /// report on their PHP names a pattern as the file writes it.
@@ -83,7 +81,6 @@ pub struct Context<'ctx, 'arena> {
     /// names the value as the file writes it, whenever the analysis of the body reads the form again. A body names each
     /// of its hidden variables apart. A later body takes a name again only once the body that took it first is analyzed.
     pub(super) hidden_variables: HashMap<&'arena [u8], &'arena Expression<'arena>>,
-    class_initializers: WordMap<WordSet>,
     /// Each PHP# read that a test or an assignment narrowed, but that reads at its declared type, a property's always
     /// and a local's because a lambda assigns it, with the note and the help an error at the read adds, as Kotlin names
     /// why a smart cast is impossible.
@@ -136,7 +133,6 @@ impl<'ctx, 'arena> Context<'ctx, 'arena> {
         comments: &'arena [Trivia<'arena>],
         collector: Collector<'ctx, 'arena, LocalArena>,
         plugin_registry: &'ctx PluginRegistry,
-        external_analysis_session: Option<&'ctx ExternalAnalysisSession>,
         additional_symbol_references: Option<&'ctx SymbolReferences>,
     ) -> Self {
         Self {
@@ -154,11 +150,9 @@ impl<'ctx, 'arena> Context<'ctx, 'arena> {
             statement_span,
             collector,
             plugin_registry,
-            external_analysis_session,
             additional_symbol_references,
             patterns: Vec::new(),
             hidden_variables: HashMap::default(),
-            class_initializers: WordMap::default(),
             unnarrowed_reads: HashMap::default(),
             unnarrowed_branches: HashMap::default(),
             pattern_tests: HashMap::default(),
@@ -175,36 +169,6 @@ impl<'ctx, 'arena> Context<'ctx, 'arena> {
             awaited_receiver_starts: HashSet::default(),
             lambda_locals: mago_hash::HashMap::default(),
         }
-    }
-
-    pub(crate) fn prepare_class_initializers(
-        &mut self,
-        class_like: &ClassLikeMetadata,
-    ) -> Result<(), crate::error::AnalysisError> {
-        if self.external_analysis_session.is_none() || !self.plugin_registry.may_have_class_initializer_provider() {
-            return Ok(());
-        }
-
-        let classes =
-            std::iter::once(class_like.name).chain(class_like.all_parent_classes.iter().copied()).collect::<Vec<_>>();
-        for class in classes {
-            if self.class_initializers.contains_key(&class) {
-                continue;
-            }
-
-            let Some(metadata) = self.codebase.get_class_like(class) else {
-                continue;
-            };
-            let initializers = self.plugin_registry.get_class_initializers(
-                self.codebase,
-                self.source_file,
-                metadata,
-                self.external_analysis_session,
-            );
-            self.class_initializers.insert(class, initializers);
-        }
-
-        Ok(())
     }
 
     /// Whether thrown exceptions are tracked and reported. A PHP# file declares none: spec section 31 makes an exception
@@ -261,16 +225,13 @@ impl<'ctx, 'arena> Context<'ctx, 'arena> {
     #[inline]
     pub(crate) fn is_class_initializer_for(&self, metadata: &ClassLikeMetadata, method: Word) -> bool {
         self.settings.is_class_initializer_for(metadata, method)
-            || self.class_initializers.get(&metadata.name).is_some_and(|methods| methods.contains(&method))
     }
 
     pub(crate) fn applicable_class_initializers<'meta>(
         &'meta self,
         metadata: &'meta ClassLikeMetadata,
     ) -> impl Iterator<Item = Word> + 'meta {
-        self.settings
-            .applicable_class_initializers(metadata)
-            .chain(self.class_initializers.get(&metadata.name).into_iter().flat_map(|methods| methods.iter().copied()))
+        self.settings.applicable_class_initializers(metadata)
     }
 
     pub fn get_assertion_context_from_block(

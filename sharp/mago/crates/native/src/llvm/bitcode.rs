@@ -34,7 +34,7 @@ unsafe extern "C" {
 ///
 /// Returns LLVM's message when it can't read the bitcode or write a file.
 pub fn split(bitcode: &Path, folder: &Path) -> Result<(), String> {
-    let (_, machine) = super::machine()?;
+    let (_, machine) = super::machine(false)?;
     let (bitcode, folder) = (text(bitcode)?, text(folder)?);
 
     // SAFETY: the machine is live, and each text ends in zero and outlives the call.

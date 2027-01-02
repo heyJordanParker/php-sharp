@@ -99,7 +99,6 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for StaticMethodPartialApplication<'
                     identifier,
                     metadata,
                     inferred_return_type: None,
-                    effective_signature: None,
                     method_context: Some(MethodTargetContext {
                         invocation_kind: MethodInvocationKind::Static,
                         declaring_method_id: Some(resolved_method.method_identifier),

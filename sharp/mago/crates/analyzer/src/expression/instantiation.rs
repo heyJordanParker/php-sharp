@@ -789,7 +789,6 @@ fn analyze_class_instantiation<'ctx, 'arena>(
                 ),
                 metadata: constructor,
                 inferred_return_type: None,
-                effective_signature: None,
                 method_context: Some(MethodTargetContext {
                     invocation_kind,
                     declaring_method_id: Some(constructor_declraing_id),
@@ -1229,7 +1228,6 @@ pub fn analyze_anonymous_class_constructor<'ctx, 'arena>(
                 ),
                 metadata: constructor,
                 inferred_return_type: None,
-                effective_signature: None,
                 method_context: Some(MethodTargetContext {
                     invocation_kind: MethodInvocationKind::Instance,
                     declaring_method_id: Some(constructor_declaring_id),

@@ -1,7 +1,6 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use mago_hash::HashMap;
 use mago_hash::HashSet;
@@ -19,8 +18,6 @@ use mago_codex::ttype::get_mixed;
 use mago_codex::ttype::union::TUnion;
 use mago_span::HasSpan;
 use mago_span::Span;
-use mago_syntax::cst::Node;
-use mago_syntax::cst::NodeKind;
 use mago_syntax::utils::pattern::PhpShape;
 
 use crate::context::block::BlockContext;
@@ -31,16 +28,9 @@ use crate::effects::EffectSummary;
 use crate::effects::FixedCall;
 use crate::effects::FunctionValue;
 use crate::effects::ReadonlyCall;
-use crate::external::Listing;
+use crate::listing::Listing;
 use crate::readonly::PendingReadonlyPropertyWrite;
 use crate::utils::template::written_type_argument;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub(crate) enum VariableDefinedness {
-    Defined = 1,
-    PossiblyDefined = 2,
-}
 
 /// Represents scope information extracted from a `Closure::bind()` or `Closure::bindTo()` call.
 /// This is used to pass the bound class scope to closure/arrow function analysis.
@@ -50,14 +40,6 @@ pub struct ClosureBindScope {
     pub class_name: Option<Word>,
     /// Whether the closure has `$this` bound (newThis argument is non-null object).
     pub has_this: bool,
-}
-
-/// One semantic receiver and method target retained for a source-level call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ResolvedMethodCall {
-    pub span: (u32, u32),
-    pub class: Word,
-    pub method: Word,
 }
 
 /// The type each argument of one call arrives as, keyed by the argument's span, as
@@ -135,7 +117,6 @@ pub struct AnalysisArtifacts {
     pub method_reaches_end_of_body: HashMap<(Word, Word), bool>,
     pub method_calls_parent_initializer: HashMap<(Word, Word), Word>,
     pub closure_bind_scope: Option<ClosureBindScope>,
-    pub resolved_method_calls: Vec<ResolvedMethodCall>,
     /// What each method whose return is taken from its body returned, keyed by class and method.
     pub body_returns: HashMap<(Word, Word), TUnion>,
     /// What each PHP# body of the file does by itself, for [`Effects::solve`](crate::effects::Effects::solve).
@@ -207,8 +188,6 @@ pub struct AnalysisArtifacts {
     /// The errors about a string fixed at compile time through calls that wait for the effects the solve finds, until
     /// the body that makes them records its summary.
     pub(crate) fixed_calls: Vec<FixedCall>,
-    pub(crate) variable_definedness: HashMap<(u32, u32), WordMap<VariableDefinedness>>,
-    variable_definedness_targets: Option<Arc<[bool; NodeKind::COUNT]>>,
     pub(crate) pending_readonly_property_writes: Vec<PendingReadonlyPropertyWrite>,
     pub(crate) static_local_types: Option<WordMap<TUnion>>,
     /// The value of each static local that `static_local_types` last took in, so a value it already holds is not
@@ -254,7 +233,6 @@ impl AnalysisArtifacts {
             method_reaches_end_of_body: HashMap::default(),
             method_calls_parent_initializer: HashMap::default(),
             closure_bind_scope: None,
-            resolved_method_calls: Vec::new(),
             body_returns: HashMap::default(),
             effect_summaries: Vec::new(),
             listings: HashSet::default(),
@@ -275,8 +253,6 @@ impl AnalysisArtifacts {
             function_values: Vec::new(),
             readonly_calls: Vec::new(),
             fixed_calls: Vec::new(),
-            variable_definedness: HashMap::default(),
-            variable_definedness_targets: None,
             pending_readonly_property_writes: Vec::new(),
             static_local_types: None,
             static_local_values: WordMap::default(),
@@ -343,52 +319,6 @@ impl AnalysisArtifacts {
                 static_local_types.insert(*variable, variable_type.as_ref().clone());
             }
         }
-    }
-
-    pub(crate) fn with_variable_definedness_targets(mut self, targets: Option<Arc<[bool; NodeKind::COUNT]>>) -> Self {
-        self.variable_definedness_targets = targets;
-        self
-    }
-
-    pub(crate) fn variable_definedness_targets(&self) -> Option<Arc<[bool; NodeKind::COUNT]>> {
-        self.variable_definedness_targets.clone()
-    }
-
-    #[inline]
-    pub(crate) fn record_variable_definedness(&mut self, node: Node<'_, '_>, block_context: &BlockContext<'_>) {
-        let Some(targets) = self.variable_definedness_targets.as_deref() else {
-            return;
-        };
-
-        let span = node.span();
-        if !node_or_same_span_descendant_is_targeted(node, span, targets) {
-            return;
-        }
-
-        let mut variables = WordMap::default();
-        for (variable, variable_type) in &block_context.locals {
-            if !is_plain_variable(*variable) {
-                continue;
-            }
-
-            let definedness = if variable_type.possibly_undefined_from_try()
-                || variable_type.possibly_undefined()
-                    && block_context.possibly_undefined_variable_ids.contains(variable)
-            {
-                VariableDefinedness::PossiblyDefined
-            } else {
-                VariableDefinedness::Defined
-            };
-            variables.insert(*variable, definedness);
-        }
-
-        for variable in &block_context.variables_possibly_in_scope {
-            if is_plain_variable(*variable) {
-                variables.entry(*variable).or_insert(VariableDefinedness::PossiblyDefined);
-            }
-        }
-
-        self.variable_definedness.insert((span.start.offset, span.end.offset), variables);
     }
 
     pub(crate) fn set_loop_scope(&mut self, loop_scope: LoopScope) {
@@ -855,29 +785,6 @@ impl ExpressionTypes for LoweringInput {
     {
         LoweringInput::get_expression_type(self, expression)
     }
-}
-
-fn node_or_same_span_descendant_is_targeted(node: Node<'_, '_>, span: Span, targets: &[bool; NodeKind::COUNT]) -> bool {
-    if targets[node.kind() as usize] {
-        return true;
-    }
-
-    let mut targeted = false;
-    node.visit_children(&mut |child| {
-        if !targeted && child.span() == span {
-            targeted = node_or_same_span_descendant_is_targeted(child, span, targets);
-        }
-    });
-
-    targeted
-}
-
-fn is_plain_variable(variable: Word) -> bool {
-    let bytes = variable.as_bytes();
-
-    bytes.starts_with(b"$")
-        && !bytes.contains(&b'[')
-        && !bytes.windows(2).any(|window| window == b"->" || window == b"::")
 }
 
 #[inline]

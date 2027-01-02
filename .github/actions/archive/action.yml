@@ -3,8 +3,7 @@ description: >-
   Lays out the install one archive unpacks, as the dotnet SDK's archive does: bin/sharp, and beside it in
   libexec/sharp the engine's one host, php-http, a pinned Composer release, and each folder the build laid beside sharp,
   which its layout file lists: library, the standard library sharp reads, library-code, the standard library's code that
-  every engine executable of the install loads from beside itself, and analysis-code, the analysis SDK's code that
-  sharp's extension hosts run. bin links to each, since sharp's own engine reads the folders beside sharp. release.yml packs the folder as the release's asset, and sharp.yml's ARCHIVE
+  every engine executable of the install loads from beside itself. bin links to each, since sharp's own engine reads the folders beside sharp. release.yml packs the folder as the release's asset, and sharp.yml's ARCHIVE
   unpacks the same layout on a clean machine, so an install is one thing in both.
 
 inputs:

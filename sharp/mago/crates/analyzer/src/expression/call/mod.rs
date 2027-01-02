@@ -46,7 +46,6 @@ use mago_word::concat_word;
 use crate::analyzable::Analyzable;
 use crate::artifacts::AnalysisArtifacts;
 use crate::artifacts::CallTarget;
-use crate::artifacts::ResolvedMethodCall;
 use crate::artifacts::get_expression_range;
 use crate::code::IssueCode;
 use crate::context::Context;
@@ -92,55 +91,6 @@ pub mod method_call;
 pub mod pipe;
 pub mod query_lambda;
 pub mod static_method_call;
-
-fn record_external_method_call(
-    context: &Context<'_, '_>,
-    artifacts: &mut AnalysisArtifacts,
-    targets: &[InvocationTarget<'_>],
-    span: Span,
-) {
-    record_external_method_call_targets(
-        context,
-        artifacts,
-        targets.iter().filter_map(|target| {
-            let FunctionLikeIdentifier::Method(class, method) = target.get_function_like_identifier()? else {
-                return None;
-            };
-            Some((
-                target
-                    .get_method_context()
-                    .map_or(*class, |method_context| method_context.class_like_metadata.original_name),
-                *method,
-            ))
-        }),
-        span,
-    );
-}
-
-pub(super) fn record_external_method_call_targets(
-    context: &Context<'_, '_>,
-    artifacts: &mut AnalysisArtifacts,
-    targets: impl IntoIterator<Item = (Word, Word)>,
-    span: Span,
-) {
-    if !context.plugin_registry.has_external_method_call_analysis_hooks() {
-        return;
-    }
-
-    let span = (span.start.offset, span.end.offset);
-    for (class, method) in targets {
-        if artifacts
-            .resolved_method_calls
-            .iter()
-            .rev()
-            .take_while(|target| target.span == span)
-            .any(|target| target.class == class && target.method == method)
-        {
-            continue;
-        }
-        artifacts.resolved_method_calls.push(ResolvedMethodCall { span, class, method });
-    }
-}
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for Call<'arena> {
     fn analyze<'ctx>(
@@ -611,7 +561,6 @@ pub(crate) fn analyze_extension_call<'ctx, 'ast, 'arena>(
         identifier: FunctionLikeIdentifier::Method(class, extension.get_method_name()),
         metadata,
         inferred_return_type: None,
-        effective_signature: None,
         method_context: Some(MethodTargetContext {
             invocation_kind: MethodInvocationKind::Extension,
             declaring_method_id: Some(extension),
@@ -1231,14 +1180,7 @@ fn get_function_like_target_inner<'ctx>(
         None
     };
 
-    Some(InvocationTarget::FunctionLike {
-        identifier,
-        metadata,
-        inferred_return_type,
-        effective_signature: None,
-        method_context,
-        span,
-    })
+    Some(InvocationTarget::FunctionLike { identifier, metadata, inferred_return_type, method_context, span })
 }
 
 fn inspect_arguments<'ctx, 'arena>(

@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use mago_hash::HashSet;
 
-use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::Member;
@@ -23,9 +22,7 @@ use mago_codex::ttype::atomic::object::named::TNamedObject;
 use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::comparator::ComparisonResult;
 use mago_codex::ttype::comparator::union_comparator::is_contained_by;
-use mago_codex::ttype::expander;
 use mago_codex::ttype::expander::StaticClassType;
-use mago_codex::ttype::expander::TypeExpansionOptions;
 use mago_codex::ttype::get_array_parameters;
 use mago_codex::ttype::get_iterable_parameters;
 use mago_codex::ttype::get_list;
@@ -151,22 +148,6 @@ pub struct UndocumentedMethod {
     pub magic_method: ResolvedMethod,
 }
 
-/// An otherwise non-existent method whose diagnostic is deferred until an
-/// external callable-signature provider has had an opportunity to establish it.
-#[derive(Debug, Clone)]
-pub struct UnresolvedMethod {
-    /// The class on which the method was requested.
-    pub classname: Word,
-    /// The requested method name.
-    pub method_name: Word,
-    /// The span of the receiver or class expression.
-    pub target_span: Span,
-    /// The span of the requested method selector.
-    pub selector_span: Span,
-    /// The receiver used by external signature and return-type providers.
-    pub class_type: StaticClassType,
-}
-
 /// A property whose function a PHP# call runs in place of a missing method.
 #[derive(Debug, Clone)]
 pub struct CalledProperty {
@@ -217,7 +198,6 @@ pub struct MethodResolutionResult {
     /// must wait until return-type providers have had an opportunity to resolve them.
     pub undocumented_methods: Vec<UndocumentedMethod>,
     /// Missing methods that may be established by an external callable provider.
-    pub unresolved_methods: Vec<UnresolvedMethod>,
     /// The properties a PHP# call runs in place of a missing method, see [`resolve_called_property`].
     pub called_properties: Vec<CalledProperty>,
     /// The position and the type of each tuple element whose function a PHP# call runs, as `entry.twice(2)` runs the
@@ -592,19 +572,7 @@ pub fn resolve_method_targets<'ctx, 'ast, 'arena>(
                                 .is_some_and(ClassLikeMetadata::has_incomplete_hierarchy);
 
                             if resolved_magic_call_method.is_empty() {
-                                let identifier = FunctionLikeIdentifier::Method(classname, method_name);
-                                if context.external_analysis_session.is_some()
-                                    && context.plugin_registry.may_have_callable_signature_provider(&identifier)
-                                {
-                                    result.unresolved_methods.push(UnresolvedMethod {
-                                        classname,
-                                        method_name,
-                                        target_span: object.span(),
-                                        selector_span: selector.span(),
-                                        class_type: StaticClassType::Object(obj_type.clone()),
-                                    });
-                                    result.encountered_mixed |= has_incomplete_hierarchy;
-                                } else if has_incomplete_hierarchy && !context.dialect.is_sharp() {
+                                if has_incomplete_hierarchy && !context.dialect.is_sharp() {
                                     result.encountered_mixed = true;
                                 } else {
                                     // Of an intersection, the error names the part that has the method in another
@@ -639,17 +607,7 @@ pub fn resolve_method_targets<'ctx, 'ast, 'arena>(
 
                                     result.has_invalid_target = true;
                                 }
-                            } else if !resolve_forwarded_call(
-                                context,
-                                block_context,
-                                object.span(),
-                                selector,
-                                classname,
-                                method_name,
-                                obj_type,
-                                access_span,
-                                &mut result,
-                            ) {
+                            } else {
                                 result.undocumented_methods.extend(resolved_magic_call_method.iter().cloned().map(
                                     |magic_method| UndocumentedMethod {
                                         classname,
@@ -888,159 +846,6 @@ fn resolve_called_property(
     }
 
     Some(CalledProperty { declaring_class, property_name, property_type: resolution.declared_type(context.codebase) })
-}
-
-/// Resolves a magic call through the call an external provider says it forwards to.
-///
-/// Every forwarded method but the last runs with no arguments on the receiver; the last
-/// resolves as a mixin candidate on what they answer, so the call's own arguments are
-/// checked once and its generics infer. A forwarded call never asks a forwarding provider
-/// again: when its last method is itself magic, the call is left to that object's own
-/// magic method. Answers false when no provider forwards the call.
-pub(crate) fn resolve_forwarded_call<'ctx, 'arena>(
-    context: &mut Context<'ctx, 'arena>,
-    block_context: &BlockContext<'ctx>,
-    target_span: Span,
-    selector: &ClassLikeMemberSelector<'arena>,
-    classname: Word,
-    method_name: Word,
-    receiver: &TObject,
-    access_span: Span,
-    result: &mut MethodResolutionResult,
-) -> bool {
-    let Some(objects) = forwarded_receivers(context, classname, method_name, receiver) else {
-        return false;
-    };
-
-    let mut resolved = false;
-    for object in objects {
-        let Some(name) = object.get_name() else {
-            continue;
-        };
-
-        let magic_call = resolve_method_from_object(
-            context,
-            block_context,
-            target_span,
-            selector,
-            &object,
-            word(b"__call"),
-            access_span,
-            true,
-            result,
-        );
-        let methods = resolve_method_from_object(
-            context,
-            block_context,
-            target_span,
-            selector,
-            &object,
-            method_name,
-            access_span,
-            !magic_call.is_empty(),
-            result,
-        );
-
-        if !methods.is_empty() {
-            result.resolved_methods.extend(methods);
-            resolved = true;
-        } else if !magic_call.is_empty() {
-            result.undocumented_methods.extend(magic_call.into_iter().map(|magic_method| UndocumentedMethod {
-                classname: name,
-                method_name,
-                target_span,
-                selector_span: selector.span(),
-                magic_method,
-            }));
-            resolved = true;
-        }
-    }
-
-    resolved
-}
-
-/// The objects a forwarded call's last method runs on.
-fn forwarded_receivers(
-    context: &Context<'_, '_>,
-    classname: Word,
-    method_name: Word,
-    receiver: &TObject,
-) -> Option<Vec<TObject>> {
-    let forwarded = context.plugin_registry.get_forwarded_call(
-        context.codebase,
-        context.source_file,
-        classname,
-        method_name.as_bytes(),
-        false,
-        &TUnion::from_atomic(TAtomic::Object(receiver.clone())),
-        context.external_analysis_session,
-    )?;
-    let (_, leading) = forwarded.methods.split_last()?;
-
-    run_forwarded_methods(context, forwarded.receiver, leading)?
-        .types
-        .iter()
-        .map(|atomic| match atomic {
-            TAtomic::Object(object) => Some(object.clone()),
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()
-        .filter(|objects| !objects.is_empty())
-}
-
-/// What the methods answer when each runs with no arguments on what the one before it
-/// answered, or `None` when one of them cannot run on an object.
-pub(crate) fn run_forwarded_methods(context: &Context<'_, '_>, receiver: TUnion, methods: &[Word]) -> Option<TUnion> {
-    let mut current = receiver;
-    for &method in methods {
-        let mut answered = Vec::new();
-        for atomic in current.types.iter() {
-            let TAtomic::Object(object) = atomic else {
-                return None;
-            };
-
-            answered.extend(forwarded_return_type(context, object, method)?.types.iter().cloned());
-        }
-
-        current = TUnion::from_vec(answered);
-    }
-
-    Some(current)
-}
-
-/// What a method answers when it runs with no arguments on an object: its declared
-/// return, with `static` bound to the object and the object's template arguments applied.
-fn forwarded_return_type(context: &Context<'_, '_>, object: &TObject, method: Word) -> Option<TUnion> {
-    let class_metadata = context.codebase.get_class_like(object.get_name()?)?;
-    let method_id =
-        context.codebase.get_declaring_method_identifier(&MethodIdentifier::new(class_metadata.original_name, method));
-    let function_like = context.codebase.get_method_by_id(&method_id)?;
-    let declaring_metadata = context.codebase.get_class_like(method_id.get_class_name())?;
-    let mut returned = function_like.return_type_metadata.as_ref()?.type_union.clone();
-
-    expander::expand_union(
-        context.codebase,
-        &mut returned,
-        &TypeExpansionOptions {
-            self_class: Some(declaring_metadata.name),
-            static_class_type: StaticClassType::Object(object.clone()),
-            ..Default::default()
-        },
-    );
-
-    if !declaring_metadata.template_types.is_empty()
-        && let TObject::Named(named_object) = object
-    {
-        returned = localize_property_type(
-            context,
-            &returned,
-            named_object.get_type_parameters().unwrap_or_default(),
-            class_metadata,
-            declaring_metadata,
-        );
-    }
-
-    Some(returned)
 }
 
 /// Records references to child methods that can satisfy a `method_exists()` assertion.

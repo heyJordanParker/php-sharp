@@ -1,9 +1,4 @@
-use std::sync::Arc;
-
-use mago_analyzer::external::ExternalAnalyzerError;
-use mago_analyzer::external::ExternalAnalyzerHandle;
 use mago_analyzer::plugin::InvocationInfo;
-use mago_analyzer::plugin::PluginError;
 use mago_analyzer::plugin::PluginRegistry;
 use mago_analyzer::plugin::ProviderContext;
 use mago_analyzer::plugin::provider::FunctionReturnTypeProvider;
@@ -42,20 +37,4 @@ fn a_registered_function_provider_is_counted() {
     registry.register_function_provider(TestFunctionProvider);
 
     assert_eq!(registry.function_provider_count(), 1);
-}
-
-#[test]
-fn external_analyzer_errors_remain_structured() {
-    let handle = ExternalAnalyzerHandle::pending(Box::new(|| {
-        Err(ExternalAnalyzerError::Protocol("broken response".to_string()))
-    }));
-    let mut registry = PluginRegistry::new();
-    registry.set_external_analyzer(Arc::new(handle));
-
-    let result = registry.prepare_external_analyzer();
-    assert!(matches!(
-        result,
-        Err(PluginError::External(source))
-            if matches!(source.as_ref(), ExternalAnalyzerError::Protocol(message) if message == "broken response")
-    ));
 }

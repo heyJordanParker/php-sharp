@@ -1,0 +1,6 @@
+namespace Sharp.Analysis;
+
+public abstract class Analyzer
+{
+    public abstract void analyze(AnalysisContext context);
+}

@@ -1,0 +1,64 @@
+namespace Sharp.Tests;
+
+import Sharp.Analysis.CodeFix;
+import Sharp.Analysis.Diagnostic;
+import Sharp.Analysis.Span;
+import Sharp.Analysis.TypeSymbol;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public final class AnalysisTests
+{
+    [Test]
+    public void aTypeSymbolDisplaysEachVariantWithoutFallingBackToAny()
+    {
+        const voucher = TypeSymbol.Named("Voucher");
+        const coupon = TypeSymbol.Named("Coupon");
+
+        Expect.that(TypeSymbol.Union([voucher, coupon]).display() == "Voucher|Coupon");
+        Expect.that(
+            TypeSymbol.Union([TypeSymbol.Primitive("int"), TypeSymbol.Primitive("string")]).display() == "int|string",
+        );
+        Expect.that(TypeSymbol.Union([TypeSymbol.Literal("1"), TypeSymbol.Literal("2")]).display() == "1|2");
+        Expect.that(TypeSymbol.Nullable(TypeSymbol.Primitive("int")).display() == "int?");
+        Expect.that(
+            TypeSymbol.Tuple([TypeSymbol.Primitive("int"), TypeSymbol.Primitive("string")]).display()
+            == "(int, string)",
+        );
+        Expect.that(
+            TypeSymbol.Function([TypeSymbol.Primitive("int")], TypeSymbol.Primitive("string")).display()
+            == "(int) => string",
+        );
+        Expect.that(
+            TypeSymbol.PhpArray(TypeSymbol.Primitive("string"), TypeSymbol.Primitive("int")).display()
+            == "array<string, int>",
+        );
+        Expect.that(TypeSymbol.NoValue.display() == "never");
+        Expect.that(TypeSymbol.AnyValue.display() == "any");
+    }
+
+    [Test]
+    public void aDiagnosticCarriesItsFixesAsTextEdits()
+    {
+        const span = new Span(10, 20);
+        const diagnostic = Diagnostic.error(span, "Missing [Authorize]", [CodeFix.insertBefore(span, "[Authorize]\n")]);
+
+        Expect.that(diagnostic.fixes.count() == 1);
+        Expect.that(diagnostic.fixes[0].edits[0].span.start == 10);
+        Expect.that(diagnostic.fixes[0].edits[0].newText == "[Authorize]\n");
+    }
+
+    [Test]
+    public void aCodeFixWithNoEditIsRefused()
+    {
+        Expect.throws<ArgumentException>(() => {
+            new CodeFix("Nothing", []);
+        });
+    }
+
+    [Test]
+    public void aTypeTheBuildGaveNoNumberIsAnyValue()
+    {
+        Expect.that(TypeSymbol.of(-1).display() == TypeSymbol.AnyValue.display());
+    }
+}

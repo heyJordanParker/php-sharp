@@ -65,7 +65,7 @@ impl IssueCode {
             | Self::AmbiguousInstantiationTarget
             | Self::AmbiguousObjectMethodAccess
             | Self::AmbiguousObjectPropertyAccess
-            | Self::AnalysisOutsideHost
+            | Self::AnalysisOutsideChecks
             | Self::ArrayAppendInReadContext
             | Self::ArrayAppendOverflow
             | Self::ArrayToStringConversion
@@ -109,7 +109,6 @@ impl IssueCode {
             | Self::ExcessTemplateParameter
             | Self::ExtendFinalClass
             | Self::ExternOnSharp
-            | Self::FailedExtensionHost
             | Self::FalsableReturnStatement
             | Self::FalseArgument
             | Self::FalseArrayAccess

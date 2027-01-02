@@ -35,10 +35,7 @@ use crate::expression::access::report_unknown_member_owner;
 use crate::expression::call::analyze_invocation_targets;
 use crate::expression::call::method_call::add_called_property_targets;
 use crate::expression::call::method_call::analyze_undocumented_method_return_type;
-use crate::expression::call::method_call::prepare_unresolved_method_targets;
 use crate::expression::call::method_call::record_magic_call_type;
-use crate::expression::call::record_external_method_call;
-use crate::expression::call::record_external_method_call_targets;
 use crate::expression::instantiation::bare_generic_class;
 use crate::expression::is_refused_type;
 use crate::invocation::InvocationArgumentsSource;
@@ -242,23 +239,9 @@ pub(crate) fn analyze_static_method_call<'ctx, 'arena>(
             ),
             metadata: method_metadata,
             inferred_return_type: None,
-            effective_signature: None,
             method_context: Some(method_target_context),
             span: call.span,
         });
-    }
-
-    if !method_resolution.unresolved_methods.is_empty() {
-        method_resolution.has_invalid_target |= prepare_unresolved_method_targets(
-            context,
-            block_context,
-            artifacts,
-            std::mem::take(&mut method_resolution.unresolved_methods),
-            InvocationArgumentsSource::ArgumentList(call.argument_list),
-            call.span,
-            MethodInvocationKind::Static,
-            &mut invocation_targets,
-        )?;
     }
 
     // A static property the read refused, as a private one read from outside, runs nothing, so the call reports
@@ -332,16 +315,6 @@ pub(crate) fn analyze_static_method_call<'ctx, 'arena>(
 
         Some((display_member(context, *class, metadata.original_name), position, table))
     });
-
-    record_external_method_call(context, artifacts, &invocation_targets, call.span);
-    if !method_resolution.undocumented_methods.is_empty() {
-        record_external_method_call_targets(
-            context,
-            artifacts,
-            method_resolution.undocumented_methods.iter().map(|method| (method.classname, method.method_name)),
-            call.span,
-        );
-    }
 
     let class_has_nullsafe_null = artifacts.get_expression_type(call.class).is_some_and(|t| t.has_nullsafe_null());
 

@@ -28,7 +28,7 @@ Non. mago-sharp ne fournit aucune extension propre à un éditeur.
 
 ## mago-sharp prend-il en charge des plugins d'analyseur ?
 
-Oui, par des extensions. Une extension est un fichier PHP que `[extension-hosts]` nomme dans `mago.toml`, et que mago-sharp exécute en lui-même, sur le moteur PHP# lié à son binaire, si bien qu'aucun `php` n'a besoin d'être installé. Elle peut ajouter des règles au linter et des plugins à l'analyseur. Le formateur et le guard n'ont pas d'API d'extension. mago-sharp fournit un SDK PHP pour écrire des extensions : l'espace de noms `Sharp\Analysis` du paquet Composer `heyjordanparker/mago-sharp`. La page [Extensions](/extensions/overview/) décrit les hôtes, le SDK et un exemple complet.
+Oui, par des vérifications. Une vérification est une classe PHP# qui étend `Sharp.Analysis.Analyzer` dans le dossier `checks/` du projet, et que chaque build exécute sur les classes, méthodes et types de l'application. Elle signale des erreurs et des avertissements avec des corrections que `sharp format` applique.
 
 ## Quels outils mago-sharp inclut-il ?
 

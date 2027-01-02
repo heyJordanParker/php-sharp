@@ -464,10 +464,9 @@ pub struct SharpArguments {
     #[arg(long, default_value_t = false)]
     pub no_version_check: bool,
 
-    /// Disable all external extensions for this invocation.
+    /// Leave the project's `checks/` out of this invocation.
     ///
-    /// Useful for troubleshooting extension startup or behavior without
-    /// changing the project configuration.
+    /// Useful for finding whether a build fails because of a check, without changing the project.
     #[arg(long, global = true, default_value_t = false)]
     pub no_extensions: bool,
 

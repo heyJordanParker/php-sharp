@@ -217,8 +217,7 @@ impl ShowCommand {
 pub(crate) fn analyzed(mut configuration: Configuration, color_choice: ColorChoice) -> Result<Server, Error> {
     configuration.include_every_use()?;
     let orchestrator = whole_workspace(&configuration, color_choice, false)?;
-    let (mut server, _) = restored_server(&configuration, &orchestrator, None)?;
-    server.keep_restored_analysis();
+    let (mut server, _) = restored_server(&configuration, &orchestrator)?;
     server.analyze_changed()?;
 
     Ok(server)

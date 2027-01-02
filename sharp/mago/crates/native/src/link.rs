@@ -68,6 +68,59 @@ impl Library {
     }
 }
 
+/// The names a program's library exports, which the process that loads it calls: the program's `main`, and the function
+/// that gives the program a function of that process.
+const EXPORTS: [&str; 2] = ["main", "sharp_declare_host"];
+
+/// Links `object` with the `runtime` archive into `library`, which a process loads with `dlopen` and whose `main` runs
+/// the program. The library holds the runtime's own copy of everything it needs, so the process needs none, and
+/// exports `EXPORTS` alone.
+///
+/// # Errors
+///
+/// Returns a message when a path holds a zero byte or lld refuses the link, whose own messages go to standard error.
+pub fn link_library(object: &Path, runtime: &Path, sdk: &Path, library: &Path) -> Result<(), String> {
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    let arguments: Vec<String> = if cfg!(target_os = "macos") {
+        let architecture = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86_64" };
+        let exports = EXPORTS.iter().flat_map(|name| ["-exported_symbol".to_owned(), format!("_{name}")]);
+
+        ["ld64.lld", "-arch", architecture, "-platform_version", "macos", MACOS, MACOS]
+            .into_iter()
+            .map(str::to_owned)
+            .chain(["-syslibroot".to_owned(), text(sdk), "-dead_strip".to_owned(), "-dylib".to_owned()])
+            .chain(exports)
+            .chain(["-o".to_owned(), text(library), text(object), text(runtime)])
+            .chain(["-lSystem".to_owned(), "-liconv".to_owned()])
+            .collect()
+    } else {
+        let exports = library.with_extension("exports");
+        let names: String = EXPORTS.iter().map(|name| format!("{name};")).collect();
+        std::fs::write(&exports, format!("{{ global: {names} local: *; }};"))
+            .map_err(|error| format!("{} could not be written: {error}.", exports.display()))?;
+        // An archive gives a member only for a name something asked for, so each export is asked for.
+        let asked = EXPORTS.iter().map(|name| format!("--undefined={name}"));
+
+        ["ld.lld", "-shared", "--gc-sections", "--strip-all", "--eh-frame-hdr", "--version-script"]
+            .into_iter()
+            .map(str::to_owned)
+            .chain([text(&exports)])
+            .chain(asked)
+            .chain(["-o".to_owned(), text(library), text(object), text(runtime)])
+            .collect()
+    };
+    let arguments = arguments
+        .into_iter()
+        .map(|argument| CString::new(argument).map_err(|_| "A path holds a zero byte.".to_owned()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let pointers: Vec<*const c_char> = arguments.iter().map(|argument| argument.as_ptr()).collect();
+    let _linking = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
+    // SAFETY: `pointers` holds `pointers.len()` strings that end in zero, which outlive the call.
+    let code = unsafe { sharp_lld(pointers.as_ptr(), pointers.len()) };
+
+    if code == 0 { Ok(()) } else { Err(format!("lld could not link {}.", library.display())) }
+}
+
 /// Links `object` with the `runtime` archive and each of `libraries` into `executable`, for the processor type this
 /// build runs on.
 ///

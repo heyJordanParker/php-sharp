@@ -1,0 +1,28 @@
+namespace Sharp.Analysis;
+
+import Sharp.Analysis.Reporting.Issue;
+import Sharp.Analysis.Reporting.Level;
+
+public struct Diagnostic
+{
+    public Diagnostic(
+        public Level level { get; },
+        public Issue issue { get; },
+        public List<CodeFix> fixes { get; },
+    ) {}
+
+    public static Diagnostic error(Span span, string message, List<CodeFix> fixes = []) =>
+        Diagnostic.of(Level.Error, span, message, fixes);
+
+    public static Diagnostic warning(Span span, string message, List<CodeFix> fixes = []) =>
+        Diagnostic.of(Level.Warning, span, message, fixes);
+
+    public static Diagnostic errorAt(SourceLocation location, string message, List<CodeFix> fixes = []) =>
+        new Diagnostic(Level.Error, Issue.at(message, location), fixes);
+
+    public static Diagnostic warningAt(SourceLocation location, string message, List<CodeFix> fixes = []) =>
+        new Diagnostic(Level.Warning, Issue.at(message, location), fixes);
+
+    private static Diagnostic of(Level level, Span span, string message, List<CodeFix> fixes) =>
+        new Diagnostic(level, Issue.new(message, span), fixes);
+}

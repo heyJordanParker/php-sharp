@@ -1,0 +1,17 @@
+namespace Checks;
+
+import Sharp.Analysis.Analyzer;
+import Sharp.Analysis.AnalysisContext;
+import Sharp.Analysis.Diagnostic;
+
+public class NoForbidden : Analyzer
+{
+    public override void analyze(AnalysisContext context)
+    {
+        for (const found of context.classes()) {
+            if (found.name().endsWith(".Forbidden")) {
+                context.report(Diagnostic.error(found.span(), "The project forbids the class Forbidden."));
+            }
+        }
+    }
+}

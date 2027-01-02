@@ -62,7 +62,6 @@ mod config;
 mod consts;
 mod container;
 mod error;
-mod extensions;
 mod externs;
 mod macros;
 mod service;

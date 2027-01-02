@@ -1,6 +1,5 @@
 use mago_span::Span;
 
-use crate::external::ExternalAnalyzerError;
 use crate::plugin::PluginError;
 
 #[derive(Debug, Clone)]
@@ -34,11 +33,5 @@ impl std::error::Error for AnalysisError {
 impl From<PluginError> for AnalysisError {
     fn from(err: PluginError) -> Self {
         AnalysisError::Plugin(err)
-    }
-}
-
-impl From<ExternalAnalyzerError> for AnalysisError {
-    fn from(error: ExternalAnalyzerError) -> Self {
-        Self::Plugin(PluginError::from(error))
     }
 }

@@ -6,8 +6,6 @@
 #![allow(clippy::pub_use)]
 #![allow(clippy::match_wildcard_for_single_variants)]
 
-use std::sync::Arc;
-
 use mago_allocator::LocalArena;
 
 use mago_codex::context::ScopeContext;
@@ -18,8 +16,6 @@ use mago_collector::Collector;
 use mago_database::file::File;
 use mago_names::ResolvedNames;
 use mago_span::HasSpan;
-use mago_syntax::cst::Node;
-use mago_syntax::cst::NodeKind;
 use mago_syntax::cst::Program;
 use mago_word::word;
 
@@ -28,8 +24,6 @@ use crate::artifacts::AnalysisArtifacts;
 use crate::context::Context;
 use crate::context::block::BlockContext;
 use crate::error::AnalysisError;
-use crate::external::ExternalAnalysisSession;
-use crate::external::NodeAnalysisRequirements;
 use crate::plugin::PluginRegistry;
 use crate::plugin::context::HookContext;
 use crate::plugin::hook::HookAction;
@@ -41,7 +35,7 @@ pub mod artifacts;
 pub mod code;
 pub mod effects;
 pub mod error;
-pub mod external;
+pub mod listing;
 pub mod plugin;
 pub mod reach;
 pub mod settings;
@@ -109,9 +103,7 @@ pub struct Analyzer<'ctx, 'ast, 'arena> {
     pub codebase: &'ctx CodebaseMetadata,
     pub settings: Settings,
     pub plugin_registry: &'ctx PluginRegistry,
-    pub external_analysis_session: Option<&'ctx ExternalAnalysisSession>,
     pub additional_symbol_references: Option<&'ctx SymbolReferences>,
-    variable_definedness_targets: Option<Arc<[bool; NodeKind::COUNT]>>,
     /// Whether a PHP# local and a named constant are read by their declared type, as a check knows them.
     reads_declared_types: bool,
 }
@@ -132,28 +124,14 @@ impl<'ctx, 'ast, 'arena> Analyzer<'ctx, 'ast, 'arena> {
             codebase,
             settings,
             plugin_registry,
-            external_analysis_session: None,
             additional_symbol_references: None,
-            variable_definedness_targets: None,
             reads_declared_types: false,
         }
     }
 
     #[must_use]
-    pub fn with_external_analysis_session(mut self, session: &'ctx ExternalAnalysisSession) -> Self {
-        self.external_analysis_session = Some(session);
-        self
-    }
-
-    #[must_use]
     pub fn with_additional_symbol_references(mut self, references: &'ctx SymbolReferences) -> Self {
         self.additional_symbol_references = Some(references);
-        self
-    }
-
-    #[must_use]
-    pub fn with_node_analysis_requirements(mut self, requirements: &NodeAnalysisRequirements) -> Self {
-        self.variable_definedness_targets = requirements.variable_definedness_targets();
         self
     }
 
@@ -192,9 +170,7 @@ impl<'ctx, 'ast, 'arena> Analyzer<'ctx, 'ast, 'arena> {
                 analysis_result.time_in_analysis = start_time.elapsed();
             }
 
-            return Ok(
-                AnalysisArtifacts::new().with_variable_definedness_targets(self.variable_definedness_targets.clone())
-            );
+            return Ok(AnalysisArtifacts::new());
         }
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -217,7 +193,6 @@ impl<'ctx, 'ast, 'arena> Analyzer<'ctx, 'ast, 'arena> {
             program.trivia.as_slice(),
             collector,
             self.plugin_registry,
-            self.external_analysis_session,
             self.additional_symbol_references,
         );
         context.reads_declared_types = self.reads_declared_types;
@@ -226,11 +201,9 @@ impl<'ctx, 'ast, 'arena> Analyzer<'ctx, 'ast, 'arena> {
             ScopeContext::new(ReferenceOrigin::File(word(context.source_file.name.as_ref()))),
             context.settings.register_super_globals,
         );
-        let mut artifacts =
-            AnalysisArtifacts::new().with_variable_definedness_targets(self.variable_definedness_targets.clone());
+        let mut artifacts = AnalysisArtifacts::new();
         // An analysis that failed on this thread leaves what it asked.
         drop(statement::module::take_asked());
-        artifacts.record_variable_definedness(Node::Program(program), &block_context);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(start) = setup_start {
             telemetry::record_setup(start.elapsed());
@@ -310,12 +283,8 @@ impl<'ctx, 'ast, 'arena> Analyzer<'ctx, 'ast, 'arena> {
 
         // Filter issues through registered issue filter hooks
         if self.plugin_registry.has_issue_filter_hooks() {
-            analysis_result.issues = self.plugin_registry.filter_issues(
-                self.source_file,
-                std::mem::take(&mut analysis_result.issues),
-                self.codebase,
-                self.external_analysis_session,
-            )?;
+            analysis_result.issues =
+                self.plugin_registry.filter_issues(self.source_file, std::mem::take(&mut analysis_result.issues))?;
         }
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -341,12 +310,7 @@ impl<'ctx, 'ast, 'arena> Analyzer<'ctx, 'ast, 'arena> {
             return Ok(());
         }
 
-        let declared = Self {
-            settings: self.settings.clone(),
-            variable_definedness_targets: self.variable_definedness_targets.clone(),
-            reads_declared_types: true,
-            ..*self
-        };
+        let declared = Self { settings: self.settings.clone(), reads_declared_types: true, ..*self };
         let mut declared_result = AnalysisResult::new(SymbolReferences::default());
         declared.analyze_with_artifacts(program, &mut declared_result)?;
         decided_tests::drop_those_a_value_decides(

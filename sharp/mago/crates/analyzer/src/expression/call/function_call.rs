@@ -471,7 +471,6 @@ pub(super) fn resolve_callable_targets<'ctx>(
 
                     targets.push(InvocationTarget::Callable {
                         signature: callable_signature.clone(),
-                        effective_signature: None,
                         span,
                         source: callable_signature.get_source(),
                     });
@@ -487,7 +486,6 @@ pub(super) fn resolve_callable_targets<'ctx>(
         } else if atomic.can_be_callable() {
             targets.push(InvocationTarget::Callable {
                 signature: TCallableSignature::mixed(false),
-                effective_signature: None,
                 span,
                 source: None,
             });

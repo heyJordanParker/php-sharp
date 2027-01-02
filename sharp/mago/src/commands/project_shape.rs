@@ -1,11 +1,8 @@
 //! Spec section 35: a PHP# file of a project is under `app/` or `tests/`. A project holds that shape once it loads, so
 //! the build refuses a file outside it before any analysis, as a package manager refuses a bad layout before it builds.
 
-use std::sync::Arc;
-
 use mago_analyzer::code::IssueCode;
 use mago_database::DatabaseReader;
-use mago_database::file::File;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::Position;
@@ -15,25 +12,21 @@ const WEB_ENTRY_FILE: &str = "app/Web.sharp";
 
 /// The `project-shape` error of each PHP# file of the project in `database` that is outside `app/` and `tests/`, in the
 /// order of their paths. A file under `vendor/` is a package's, never the project's, and one under `.sharp/` is the compiled
-/// folder's, which holds the program `sharp database update` generates for its run. `hosts` holds the file of each
-/// `extra.sharp.extension-hosts` entry, relative to the project's root: a refused file in the folder of one is that host's code,
-/// which the host loads from its own folder, so its error names the move of the folder whole and of the host's `file`.
-/// `app_namespace` is the namespace whose folder is `app/`, as the project's PSR-4 entry for it says: under it, a
-/// folder's namespace is its path, so the host's folder moves to the folder of the namespace its code declares.
-/// `autoload` holds what `composer.json`'s autoload names: a refused file or host folder its classmap or files list
+/// folder's, which holds the program `sharp database update` generates for its run.
+/// `autoload` holds what `composer.json`'s autoload names: a refused file its classmap or files list
 /// names gets that entry's edit beside its move, since `composer dump-autoload` fails on an entry naming a moved file.
 /// Each error comes with the fixes `sharp format` applies for it, none when only a person can make the change.
 pub(crate) fn files_outside_the_shape(
     database: &impl DatabaseReader,
-    hosts: &[String],
-    app_namespace: Option<&str>,
     autoload: &Autoload,
 ) -> Vec<(Issue, Vec<ShapeFix>)> {
     let mut outside: Vec<_> = database
         .files()
         .filter(|file| file.is_application)
         .map(|file| (String::from_utf8_lossy(&file.name).into_owned(), file))
-        .filter(|(name, _)| !["app/", "tests/", "vendor/", ".sharp/"].iter().any(|folder| name.starts_with(folder)))
+        .filter(|(name, _)| {
+            !["app/", "tests/", "checks/", "vendor/", ".sharp/"].iter().any(|folder| name.starts_with(folder))
+        })
         .collect();
     outside.sort_by(|(left, _), (right, _)| left.cmp(right));
     let has_web_entry_file = database.files().any(|file| file.name.as_ref() == WEB_ENTRY_FILE.as_bytes());
@@ -41,35 +34,7 @@ pub(crate) fn files_outside_the_shape(
     outside
         .iter()
         .map(|(name, file)| {
-            let (message, fixes) = match hosts.iter().find_map(|host| {
-                let folder = host.rsplit_once('/')?.0;
-                name.strip_prefix(folder)?.starts_with('/').then_some((folder, host))
-            }) {
-                Some((folder, host)) => {
-                    let host_file = &host[folder.len() + 1..];
-                    let relative = &name[folder.len() + 1..];
-                    let namespace = folder_namespace(relative, file.contents());
-                    match (app_namespace, namespace.as_deref()) {
-                        (Some(root), Some(namespace)) if !is_inside(namespace, root) => {
-                            renamed_host_code(database, &outside, autoload, name, folder, host, namespace, root)
-                        }
-                        _ => {
-                            let moved = app_namespace
-                                .zip(namespace.as_deref())
-                                .and_then(|(root, namespace)| inside_folder(namespace, root))
-                                .unwrap_or_else(|| beside_app(folder).to_owned());
-                            let renames = folder_renames(&outside, folder);
-                            let fixes = host_move_fixes(&outside, autoload, folder, host, &format!("app/{moved}"));
-                            let message = format!(
-                                "`{name}` is host code outside app/ and tests/. Move `{folder}/`, the host's file with its code, to `app/{moved}/`{renames}{}, and set `file = \"app/{moved}/{host_file}\"` in composer.json's extra.sharp.extension-hosts.",
-                                entry_change(autoload, &format!("{folder}/"), &format!("app/{moved}/")),
-                            );
-
-                            (message, fixes)
-                        }
-                    }
-                }
-                None => match web_entry_class(file.contents()) {
+            let (message, fixes) = match web_entry_class(file.contents()) {
                     Some(_) if has_web_entry_file => {
                         let change = match autoload.listed.iter().find(|(path, _)| path == name) {
                             Some((path, key)) => format!(", delete it, and delete `{path}` from composer.json's {key}"),
@@ -117,7 +82,6 @@ pub(crate) fn files_outside_the_shape(
 
                         (message, fixes)
                     }
-                },
             };
             let start = Position::new(0);
             let issue = Issue::error(message).with_code(IssueCode::ProjectShape.as_str()).with_annotation(
@@ -142,13 +106,6 @@ pub(crate) enum ShapeFix {
     Entry { key: String, entry: String, to: Option<String> },
     /// Lists `tests/` in `composer.json`'s `autoload-dev`, under the namespace `Tests`.
     ListTests,
-    /// Sets the `file` of the extension host whose `file` is `from` to `to`.
-    HostFile { from: String, to: String },
-    /// Renames the folder `folder` to `name`, in the folder that holds it.
-    RenameFolder { folder: String, name: String },
-    /// Renames the namespace `from` to `to` in each PHP# and PHP file under `folder` and in each of `files`, as PHP# and
-    /// plain PHP write it.
-    RenameNamespace { folder: String, files: Vec<String>, from: String, to: String },
 }
 
 /// The fix of the entry of `autoload` that names `from` once its file moves to `to`, as [`entry_change`] names it.
@@ -174,7 +131,7 @@ pub(crate) fn apply(workspace: &std::path::Path, fixes: &[ShapeFix]) -> std::io:
     let manifest_path = workspace.join("composer.json");
     let sharp_toml_path = workspace.join(mago_database::project::FILE);
     let held_sharp_toml = std::fs::read_to_string(&sharp_toml_path).ok();
-    let mut sharp_toml = held_sharp_toml.clone();
+    let sharp_toml = held_sharp_toml.clone();
     let mut manifest: serde_json::Value = std::fs::read(&manifest_path)
         .ok()
         .and_then(|manifest| serde_json::from_slice(&manifest).ok())
@@ -241,54 +198,6 @@ pub(crate) fn apply(workspace: &std::path::Path, fixes: &[ShapeFix]) -> std::io:
                 psr4.insert("Tests\\".to_owned(), serde_json::Value::from("tests/"));
                 lines.push("Listed tests/ in composer.json's autoload-dev.".to_owned());
             }
-            ShapeFix::RenameFolder { folder, name } => {
-                let source = workspace.join(folder);
-                let Some(parent) = source.parent().filter(|_| source.is_dir()) else {
-                    continue;
-                };
-                // A rename that changes only a letter's case goes through another name, which a file system that
-                // ignores case needs.
-                let moving = parent.join(".moving");
-                std::fs::rename(&source, &moving)?;
-                std::fs::rename(&moving, parent.join(name))?;
-                lines.push(format!("Renamed the folder {folder} to {name}."));
-            }
-            ShapeFix::RenameNamespace { folder, files, from, to } => {
-                let forms = [
-                    (from.clone(), to.clone()),
-                    (from.replace('.', "\\"), to.replace('.', "\\")),
-                    (from.replace('.', "\\\\"), to.replace('.', "\\\\")),
-                ];
-                let mut paths: Vec<std::path::PathBuf> = files.iter().map(|file| workspace.join(file)).collect();
-                paths.extend(code_files(&workspace.join(folder)));
-                paths.sort();
-                paths.dedup();
-                for path in &paths {
-                    let Ok(text) = std::fs::read_to_string(path) else {
-                        continue;
-                    };
-                    let renamed = forms.iter().fold(text.clone(), |text, (from, to)| text.replace(from.as_str(), to));
-                    if renamed != text {
-                        std::fs::write(path, renamed)?;
-                    }
-                }
-                lines.push(format!("Renamed the namespace {from} to {to} in {} files.", paths.len()));
-            }
-            ShapeFix::HostFile { from, to } if sharp_toml.is_some() => {
-                let text = sharp_toml.take().unwrap_or_default();
-                let (text, set) = set_host_file(&text, from, to);
-                lines.extend((0..set).map(|_| format!("Set the extension host's file {from} to {to}.")));
-                sharp_toml = Some(text);
-            }
-            ShapeFix::HostFile { from, to } => {
-                let hosts = object_at(&mut manifest, &["extra", "sharp", "extension-hosts"]);
-                for host in hosts.values_mut().filter_map(serde_json::Value::as_object_mut) {
-                    if host.get("file").and_then(serde_json::Value::as_str) == Some(from) {
-                        host.insert("file".to_owned(), serde_json::Value::from(to.as_str()));
-                        lines.push(format!("Set the extension host's file {from} to {to}."));
-                    }
-                }
-            }
         }
     }
     // What the class map leaves out stays left out where its folder moved.
@@ -337,53 +246,6 @@ pub(crate) fn apply(workspace: &std::path::Path, fixes: &[ShapeFix]) -> std::io:
     }
 
     Ok(lines)
-}
-
-/// `text`, a `sharp.toml`, with the `file` of each `[extension-hosts.<name>]` table that is `from` set to `to`, and how
-/// many it set. Every other byte stays as written.
-fn set_host_file(text: &str, from: &str, to: &str) -> (String, usize) {
-    let mut table = "";
-    let mut set = 0;
-    let mut edited = String::with_capacity(text.len());
-    for line in text.split_inclusive('\n') {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') {
-            table = trimmed.trim_start_matches('[').split(']').next().unwrap_or_default().trim();
-        }
-        let holds_from = table.starts_with("extension-hosts.")
-            && trimmed
-                .split_once('=')
-                .is_some_and(|(key, value)| key.trim() == "file" && value.trim().trim_matches('"') == from);
-        if holds_from {
-            let indent = &line[..line.len() - line.trim_start().len()];
-            edited.push_str(&format!("{indent}file = \"{to}\"\n"));
-            set += 1;
-        } else {
-            edited.push_str(line);
-        }
-    }
-
-    (edited, set)
-}
-
-/// Each `.sharp`, `.sharphtml` and `.php` file under `folder`.
-fn code_files(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
-    std::fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .flat_map(|entry| {
-            let path = entry.path();
-            if path.is_dir() {
-                return code_files(&path);
-            }
-            let code = path
-                .extension()
-                .is_some_and(|extension| ["sharp", "sharphtml", "php"].iter().any(|kind| extension == *kind));
-
-            if code { vec![path] } else { Vec::new() }
-        })
-        .collect()
 }
 
 /// The object at `keys` under `value`, made empty where it's missing.
@@ -487,171 +349,4 @@ fn web_entry_class(contents: &[u8]) -> Option<&str> {
 /// The path under `app/` that `path` moves to: the path past its first folder.
 fn beside_app(path: &str) -> &str {
     path.split_once('/').map_or(path, |(_, rest)| rest)
-}
-
-/// The namespace of the folder that holds `relative`, a PHP# file's path within it, as the file's `contents` declare it:
-/// the file's namespace without one part for each folder between them.
-fn folder_namespace(relative: &str, contents: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(contents).ok()?;
-    let declared = text.lines().find_map(|line| line.trim().strip_prefix("namespace "))?.trim_end_matches(';').trim();
-    let mut parts: Vec<&str> = declared.split('.').collect();
-    parts.truncate(parts.len().checked_sub(relative.matches('/').count())?);
-
-    (!parts.is_empty()).then(|| parts.join("."))
-}
-
-/// Whether `namespace` is `root` or inside it.
-fn is_inside(namespace: &str, root: &str) -> bool {
-    namespace.strip_prefix(root).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-}
-
-/// The folder under `app/` that holds `namespace`, inside `root`: its path past `root`, one folder for each part.
-fn inside_folder(namespace: &str, root: &str) -> Option<String> {
-    let rest = namespace.strip_prefix(root)?.strip_prefix('.')?;
-
-    Some(rest.replace('.', "/"))
-}
-
-/// The refusal of `name`, a PHP# file of the host whose `host_file` is in `folder`, when the folder's `namespace` is
-/// outside the app's `root`: no folder under `app/` holds it, so the one clean move takes the folder to `app/` under its
-/// own name in PascalCase and renames the namespace to that folder's, in the folder's PHP# files and in each plain PHP
-/// file of the project that names it.
-#[allow(clippy::too_many_arguments, reason = "each is one fact of the refusal it writes")]
-fn renamed_host_code(
-    database: &impl DatabaseReader,
-    outside: &[(String, Arc<File>)],
-    autoload: &Autoload,
-    name: &str,
-    folder: &str,
-    host: &str,
-    namespace: &str,
-    root: &str,
-) -> (String, Vec<ShapeFix>) {
-    let host_file = &host[folder.len() + 1..];
-    let moved = pascal_case(folder.rsplit('/').next().unwrap_or(folder));
-    let renamed = format!("{root}.{moved}");
-    let sharp_files = outside.iter().filter(|(other, _)| other.starts_with(&format!("{folder}/"))).count();
-    let php_names = [namespace.replace('.', "\\"), namespace.replace('.', "\\\\")];
-    let mut naming: Vec<String> = database
-        .files()
-        .map(|file| (String::from_utf8_lossy(&file.name).into_owned(), file))
-        .filter(|(other, _)| other.ends_with(".php") && !other.starts_with("vendor/") && !other.starts_with(".sharp/"))
-        .filter(|(_, file)| {
-            let text = String::from_utf8_lossy(file.contents());
-            php_names.iter().any(|php_name| {
-                text.match_indices(php_name.as_str()).any(|(at, _)| {
-                    let after = text[at + php_name.len()..].chars().next();
-                    let before = text[..at].chars().next_back();
-                    !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '\\')
-                        && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
-                })
-            })
-        })
-        .map(|(other, _)| other)
-        .collect();
-    naming.sort();
-    let plain = if naming.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " and in the plain PHP that names it ({})",
-            naming.iter().map(|file| format!("`{file}`")).collect::<Vec<_>>().join(", ")
-        )
-    };
-    let count = if sharp_files == 1 { "its file".to_owned() } else { format!("its {sharp_files} files") };
-
-    let message = format!(
-        "`{name}` declares namespace `{namespace}`, outside the app's `{root}`. Move `{folder}/` to `app/{moved}/`{}, rename namespace `{namespace}` to `{renamed}` in {count}{plain}{}, and set `file = \"app/{moved}/{host_file}\"` in composer.json's extra.sharp.extension-hosts.",
-        folder_renames(outside, folder),
-        entry_change(autoload, &format!("{folder}/"), &format!("app/{moved}/")),
-    );
-    let target = format!("app/{moved}");
-    let files = naming
-        .iter()
-        .map(|file| match file.strip_prefix(folder).filter(|rest| rest.starts_with('/')) {
-            Some(rest) => format!("{target}{rest}"),
-            None => file.clone(),
-        })
-        .collect();
-    let fixes = host_move_fixes(outside, autoload, folder, host, &target)
-        .into_iter()
-        .chain([ShapeFix::RenameNamespace { folder: target.clone(), files, from: namespace.to_owned(), to: renamed }])
-        .collect();
-
-    (message, fixes)
-}
-
-/// The fixes that move the host's `folder` whole to `target`, rename the folders under it as [`folder_renames`] names
-/// them, change the autoload entry that names it, and set the host's `file` from `host` to its place under `target`.
-fn host_move_fixes(
-    outside: &[(String, Arc<File>)],
-    autoload: &Autoload,
-    folder: &str,
-    host: &str,
-    target: &str,
-) -> Vec<ShapeFix> {
-    let host_file = &host[folder.len() + 1..];
-
-    [ShapeFix::Move { from: folder.to_owned(), to: target.to_owned() }]
-        .into_iter()
-        .chain(folder_rename_pairs(outside, folder).into_iter().map(|(from, to)| ShapeFix::RenameFolder {
-            folder: format!("{target}/{from}"),
-            name: to.rsplit('/').next().unwrap_or(&to).to_owned(),
-        }))
-        .chain(entry_fix(autoload, &format!("{folder}/"), &format!("{target}/")))
-        .chain([ShapeFix::HostFile { from: host.to_owned(), to: format!("{target}/{host_file}") }])
-        .collect()
-}
-
-/// The renames the folders under the host's `folder` need, among the PHP# files `outside` the shape, so that under
-/// `app/` each folder holds the part of the namespace its files declare: each folder whose name differs from that part,
-/// by its path within `folder`, to the path of the parts, deepest first, or nothing when every folder holds its part.
-fn folder_renames(outside: &[(String, Arc<File>)], folder: &str) -> String {
-    let renames: Vec<String> =
-        folder_rename_pairs(outside, folder).into_iter().map(|(from, to)| format!("`{from}/` to `{to}/`")).collect();
-    match renames.len() {
-        0 => String::new(),
-        1 => format!(", rename its folder {}", renames[0]),
-        _ => format!(", rename its folders {}", renames.join(", ")),
-    }
-}
-
-/// The renames of [`folder_renames`], each folder's path within `folder` and the path it takes, deepest first.
-fn folder_rename_pairs(outside: &[(String, Arc<File>)], folder: &str) -> Vec<(String, String)> {
-    let mut renames = std::collections::BTreeSet::new();
-    for (name, file) in outside {
-        let Some(relative) = name.strip_prefix(folder).and_then(|rest| rest.strip_prefix('/')) else {
-            continue;
-        };
-        let folders: Vec<&str> = relative.split('/').collect();
-        let folders = &folders[..folders.len() - 1];
-        let Some(declared) = std::str::from_utf8(file.contents())
-            .ok()
-            .and_then(|text| text.lines().find_map(|line| line.trim().strip_prefix("namespace ")))
-            .map(|declared| declared.trim_end_matches(';').trim().to_owned())
-        else {
-            continue;
-        };
-        let parts: Vec<&str> = declared.split('.').collect();
-        let Some(parts) = parts.len().checked_sub(folders.len()).map(|start| &parts[start..]) else {
-            continue;
-        };
-        for depth in 0..folders.len() {
-            if folders[depth] != parts[depth] {
-                renames.insert((std::cmp::Reverse(depth), folders[..=depth].join("/"), parts[..=depth].join("/")));
-            }
-        }
-    }
-    renames.into_iter().map(|(_, from, to)| (from, to)).collect()
-}
-
-/// `name` in PascalCase: each of its words, split at each character that is no letter or digit, with its first letter
-/// upper case.
-fn pascal_case(name: &str) -> String {
-    name.split(|c: char| !c.is_alphanumeric())
-        .map(|word| {
-            let mut chars = word.chars();
-            chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
-        })
-        .collect()
 }

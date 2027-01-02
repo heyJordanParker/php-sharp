@@ -1,0 +1,33 @@
+namespace Sharp.Analysis;
+
+import Sharp.Analysis.Reporting.TextEdit;
+
+public struct CodeFix
+{
+    public CodeFix(
+        public string title { get; },
+        public List<TextEdit> edits { get; },
+    ) {
+        if (title.isEmpty()) {
+            throw new ArgumentException("A code fix title cannot be empty.");
+        }
+        if (edits.isEmpty()) {
+            throw new ArgumentException("A code fix needs at least one edit.");
+        }
+    }
+
+    public static CodeFix insertBefore(Span span, string text) => new CodeFix(`Insert ${text.trim()}`, [TextEdit.insert(
+            span.start,
+            text,
+        )]);
+
+    public static CodeFix insertAfter(Span span, string text) => new CodeFix(`Insert ${text.trim()}`, [TextEdit.insert(
+            span.end,
+            text,
+        )]);
+
+    public static CodeFix replace(Span span, string text) =>
+        new CodeFix(`Replace with ${text.trim()}`, [TextEdit.replace(span, text)]);
+
+    public static CodeFix delete(Span span) => new CodeFix("Delete", [TextEdit.delete(span)]);
+}

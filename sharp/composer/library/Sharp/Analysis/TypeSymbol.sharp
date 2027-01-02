@@ -1,0 +1,85 @@
+namespace Sharp.Analysis;
+
+import Sharp.Internal.Analysis as Build;
+
+public enum TypeSymbol
+{
+    case Named(string name);
+    case Union(List<TypeSymbol> members);
+    case Literal(string text);
+    case Nullable(TypeSymbol inner);
+    case Tuple(List<TypeSymbol> elements);
+    case Function(List<TypeSymbol> parameters, TypeSymbol returns);
+    case PhpArray(TypeSymbol key, TypeSymbol value);
+    case Primitive(string name);
+    case NoValue;
+    case AnyValue;
+
+    /// The type the build numbered `node`, or any when it gave none.
+    public static TypeSymbol of(int node)
+    {
+        if (node < 0) {
+            return TypeSymbol.AnyValue;
+        }
+
+        const kind = Build.typeKind(node);
+        List<TypeSymbol> children = [];
+
+        for (let at = 0; at < Build.typeCount(node); at++) {
+            children.add(TypeSymbol.of(Build.typeAt(node, at)));
+        }
+
+        if (kind == 0) {
+            return TypeSymbol.Named(Build.typeText(node));
+        }
+
+        if (kind == 1) {
+            return TypeSymbol.Union(children);
+        }
+
+        if (kind == 2) {
+            return TypeSymbol.Literal(Build.typeText(node));
+        }
+
+        if (kind == 3) {
+            return TypeSymbol.Nullable(children[0]);
+        }
+
+        if (kind == 4) {
+            return TypeSymbol.Tuple(children);
+        }
+
+        if (kind == 5) {
+            return TypeSymbol.Function(children, TypeSymbol.of(Build.typeReturns(node)));
+        }
+
+        if (kind == 6) {
+            return TypeSymbol.PhpArray(children[0], children[1]);
+        }
+
+        if (kind == 7) {
+            return TypeSymbol.Primitive(Build.typeText(node));
+        }
+
+        if (kind == 8) {
+            return TypeSymbol.NoValue;
+        }
+
+        return TypeSymbol.AnyValue;
+    }
+
+    public string display() => match (this) {
+            TypeSymbol.Named(string name) => name,
+            TypeSymbol.Union(List<TypeSymbol> members) => members.map(member => member.display()).join("|"),
+            TypeSymbol.Literal(string text) => text,
+            TypeSymbol.Nullable(TypeSymbol inner) => `${inner.display()}?`,
+            TypeSymbol.Tuple(List<TypeSymbol> elements) => `(${elements.map(element => element.display()).join(", ")})`,
+            TypeSymbol.Function(List<TypeSymbol> parameters, TypeSymbol returns) => `(${parameters.map(
+                parameter => parameter.display(),
+            ).join(", ")}) => ${returns.display()}`,
+            TypeSymbol.PhpArray(TypeSymbol key, TypeSymbol value) => `array<${key.display()}, ${value.display()}>`,
+            TypeSymbol.Primitive(string name) => name,
+            TypeSymbol.NoValue => "never",
+            TypeSymbol.AnyValue => "any",
+        };
+}

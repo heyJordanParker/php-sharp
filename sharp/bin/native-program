@@ -62,7 +62,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program web_project hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept c_calls c_pointers)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program web_project checks getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept c_calls c_pointers)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -10764,90 +10764,210 @@ OUTPUT
 echo "The native program included plain PHP files."
 }
 
-hosts() {
-# An extension host's file compiles ahead with the analysis SDK, and waits for mago's requests.
+checks() {
+# A project's checks run as PHP# inside sharp: a check's error carries its fix, a rename the check forgot stops the
+# build, and a check that runs the app is refused.
 cd "$project"
-"$sharp" new console hosts-app
-cd hosts-app
-mkdir app/Checks
-# A closure of compiled plain PHP runs where a `Function` is taken.
-cat > app/Runs.sharp <<'SHARP'
+local install="$project/checks-install" built status
+# The libraries the checks make are kept in the cache of the user, which this section gives a folder of its own.
+export HOME="$project/checks-home" XDG_CACHE_HOME="$project/checks-home/cache"
+mkdir -p "$HOME"
+mkdir -p "$install/bin" "$install/libexec/sharp/native" "$project/checks-app/app" "$project/checks-app/checks"
+cp "$sharp" "$install/bin/sharp"
+: > "$install/libexec/sharp/php-http"
+: > "$install/libexec/sharp/composer.phar"
+ln -s "$(dirname "$sharp")/library" "$install/libexec/sharp/library"
+ln -s "$SHARP_EVAL_ARCHIVE" "$install/libexec/sharp/native/libmago_native.a"
+ln -s "$SHARP_SYSTEM_LIBRARIES" "$install/libexec/sharp/native/system"
+cd "$project/checks-app"
+printf '[workspace]\nname = "acme/shop"\nnamespace = "App"\n' > sharp.toml
+cat > app/Kept.sharp <<'SHARP'
 namespace App;
 
-public class Runs
+import Attribute;
+import Sharp.DynamicallyAccessed;
+
+[Attribute]
+[DynamicallyAccessed]
+internal final class Kept {}
+SHARP
+cat > app/Route.sharp <<'SHARP'
+namespace App;
+
+import Attribute;
+
+[Attribute]
+public final class Route {}
+SHARP
+cat > app/Authorize.sharp <<'SHARP'
+namespace App;
+
+import Attribute;
+
+[Attribute]
+public final class Authorize {}
+SHARP
+cat > app/Orders.sharp <<'SHARP'
+namespace App;
+
+[Kept]
+public class Orders
 {
-    public string named(Function<string?(int)> by) => by(1) ?? "none";
+    [Route]
+    public string list() => "orders";
+
+    [Route]
+    [Authorize]
+    public string show() => "order";
 }
 SHARP
-cat > app/Checks/host.php <<'PHP'
-<?php
+cat > app/Shelf.sharp <<'SHARP'
+namespace App;
 
-declare(strict_types=1);
+internal class Voucher {}
 
-use Sharp\Analysis\Analyzer\BeforeAnalysisContext;
-use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
-use Sharp\Analysis\Analyzer\Plugin;
-use Sharp\Analysis\Analyzer\PluginDefinition;
-use Sharp\Analysis\Analyzer\PluginRegistry;
-use Sharp\Analysis\Analyzer\TypeComparator;
-use Sharp\Analysis\Extension;
-use Sharp\Analysis\Type;
-use Sharp\Analysis\Worker;
+internal class Coupon {}
 
-final class Probe implements Plugin, BeforeAnalysisHook
+[Kept]
+public class Shelf
 {
-    public PluginDefinition $definition { get => new PluginDefinition('probe', 'Probe', 'Probes.'); }
-
-    public function register(PluginRegistry $registry): void
-    {
-        echo "registered\n";
-        $registry->registerBeforeAnalysisHook($this);
-    }
-
-    public function beforeAnalysis(BeforeAnalysisContext $context): void {}
+    internal Voucher|Coupon pick(int|string code, int? limit, [int, string] pair, Function<string(int)> label) =>
+        new Voucher();
 }
+SHARP
+cat > checks/RequireAuth.sharp <<'SHARP'
+namespace Checks;
 
-final class Passes
+import App.Authorize;
+import App.Route;
+import Sharp.Analysis.Analyzer;
+import Sharp.Analysis.AnalysisContext;
+import Sharp.Analysis.CodeFix;
+import Sharp.Analysis.Diagnostic;
+
+public class RequireAuth : Analyzer
 {
-    public function show(): string
+    public override void analyze(AnalysisContext context)
     {
-        return (new App\Runs())->named(fn () => null);
+        for (const found of context.classes()) {
+            for (const method of found.methods()) {
+                if (method.hasAttribute(typeof(Route).name()) && !method.hasAttribute(typeof(Authorize).name())) {
+                    context.report(Diagnostic.error(
+                        method.span(),
+                        `${method.name()} needs [Authorize].`,
+                        [CodeFix.insertBefore(method.span(), "[Authorize]\n")],
+                    ));
+                }
+            }
+        }
     }
 }
+SHARP
+cat > checks/TypesOfPick.sharp <<'SHARP'
+namespace Checks;
 
-echo (new Probe())->definition->name, "\n";
-echo get_class(new Probe()), "\n";
-var_dump((new Probe()) instanceof Plugin);
-echo (new Passes())->show(), "\n";
+import Sharp.Analysis.Analyzer;
+import Sharp.Analysis.AnalysisContext;
+import Sharp.Analysis.Diagnostic;
 
-// The library's constructors take a list of objects, a named argument and any number of extensions.
-$extension = new Extension('app/probe', 'Probe', '1', analyzerPlugins: [new Probe()]);
-echo $extension->identifier, "\n";
-
-// A comparator that plain PHP makes keeps its answers, and asks mago for one it lacks, which sends none here.
-try {
-    new TypeComparator()->equals(Type::int(), Type::bool());
-} catch (\Throwable $failure) {
-    var_dump($failure instanceof \Sharp\Analysis\ProtocolViolationException);
+public class TypesOfPick : Analyzer
+{
+    public override void analyze(AnalysisContext context)
+    {
+        for (const found of context.classes()) {
+            for (const method of found.methods()) {
+                if (method.name().startsWith("pick")) {
+                    context.report(Diagnostic.error(
+                        method.span(),
+                        `${method.name()}: ${method.returnType().display()} <- ${method.parameterTypes().map(type => type.display()).join(" ; ")}`,
+                    ));
+                }
+            }
+        }
+    }
 }
-new Worker($extension)->run();
-PHP
-"$sharp" debug native "$project/host" --host app/Checks/host.php --runtime "$SHARP_EVAL_ARCHIVE" \
-    --system "$SHARP_SYSTEM_LIBRARIES"
-local output status
-# mago writes its requests to descriptor 3 and reads descriptor 4. With none to read, the host says it is ready and ends.
-output=$("$project/host" probe app/Checks/host.php 3</dev/null 4>"$project/sent")
-diff <(printf '%s\n' "$output") - <<'OUTPUT'
-Probe
-Probe
-bool(true)
-none
-app/probe
-bool(true)
-registered
-OUTPUT
-[[ $(< "$project/sent") == *$'22\na:1:{i:0;s:5:"ready";}' ]]
-echo "The native program compiled an extension host, which ran its worker and was ready for requests."
+SHARP
+# No PHP stands on the path, and the check still runs.
+built=$(PATH=/usr/bin:/bin "$install/bin/sharp" --no-version-check --colors never build 2>&1) && status=0 || status=$?
+if ((status != 1)) || [[ $built != *"error[check]: list needs [Authorize]."* ]] || [[ $built == *"show needs"* ]] \
+  || [[ $built != *"pick: App.Coupon|App.Voucher <- int|string ; int? ; (int, string) ; (int) => string"* ]]; then
+  echo "A check's errors printed, with exit $status:" >&2
+  echo "$built" >&2
+  exit 1
+fi
+echo "A check reported its error at the method, and read a union, a nullable, a tuple and a function as types."
+# The fix the error carries is applied by sharp format.
+PATH=/usr/bin:/bin "$install/bin/sharp" --no-version-check --colors never format > /dev/null 2>&1 || true
+if ! grep -B2 'public string list' app/Orders.sharp | grep -q '\[Authorize\]'; then
+  echo "sharp format left list without [Authorize]:" >&2
+  cat app/Orders.sharp >&2
+  exit 1
+fi
+built=$(PATH=/usr/bin:/bin "$install/bin/sharp" --no-version-check --colors never build 2>&1) || true
+if [[ $built == *"list needs"* ]]; then
+  echo "A check still reported list after its fix:" >&2
+  echo "$built" >&2
+  exit 1
+fi
+echo "sharp format applied the check's fix."
+# A build with nothing changed keeps the library of the last one.
+local before after
+before=$(find "$HOME" -type f -path '*checks*' | wc -l)
+PATH=/usr/bin:/bin "$install/bin/sharp" --no-version-check --colors never build > /dev/null 2>&1 || true
+after=$(find "$HOME" -type f -path '*checks*' | wc -l)
+if ((before == 0 || before != after)); then
+  echo "A build with nothing changed left $before libraries and then $after." >&2
+  exit 1
+fi
+echo "A build with nothing changed ran the stored library."
+# A class the check names, renamed in the app alone, stops the build.
+cp -R "$project/checks-app" "$project/checks-renamed"
+cd "$project/checks-renamed"
+for file in app/*.sharp; do
+  sed 's/Authorize/Guard/g' "$file" > "$file.new" && mv "$file.new" "$file"
+done
+mv app/Authorize.sharp app/Guard.sharp
+built=$(PATH=/usr/bin:/bin "$install/bin/sharp" --no-version-check --colors never build 2>&1) && status=0 || status=$?
+if ((status != 1)) || [[ $built != *"App.Authorize"* ]]; then
+  echo "A rename the check forgot ended with exit $status:" >&2
+  echo "$built" >&2
+  exit 1
+fi
+echo "A rename the check forgot stopped the build."
+# A check that runs the app's code is refused, and the build says what to write in its place.
+cp -R "$project/checks-app" "$project/checks-runs"
+cd "$project/checks-runs"
+cat > checks/RunsOrders.sharp <<'SHARP'
+namespace Checks;
+
+import App.Orders;
+import Sharp.Analysis.Analyzer;
+import Sharp.Analysis.AnalysisContext;
+
+public class RunsOrders : Analyzer
+{
+    public override void analyze(AnalysisContext context)
+    {
+        const orders = new Orders();
+    }
+}
+SHARP
+built=$(PATH=/usr/bin:/bin "$install/bin/sharp" --no-version-check --colors never build 2>&1) && status=0 || status=$?
+if ((status != 1)) || [[ $built != *"error[check-runs-the-app]: This check runs \`Orders\`. A check reads the app and never runs it."* ]]; then
+  echo "A check that runs the app ended with exit $status:" >&2
+  echo "$built" >&2
+  exit 1
+fi
+echo "A check that runs the app was refused."
+# --no-extensions leaves the checks out.
+cd "$project/checks-app"
+built=$(PATH=/usr/bin:/bin "$install/bin/sharp" --no-version-check --colors never --no-extensions build 2>&1) || true
+if [[ $built == *"error[check]"* ]]; then
+  echo "--no-extensions ran a check:" >&2
+  echo "$built" >&2
+  exit 1
+fi
+echo "--no-extensions left the checks out."
 }
 
 getters() {

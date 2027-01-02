@@ -238,23 +238,22 @@ fn imports_of_namespace(context: &Context<'_, '_>, namespace: &[u8]) -> Option<V
     Some(imports)
 }
 
-/// The analysis SDK serves extension hosts alone, since only a host loads its code, so only a host's file, or a file of
-/// its code folder, imports `Sharp.Analysis` or a name under it.
+/// The analysis SDK serves a project's checks alone, so only a file of the `checks/` folder imports `Sharp.Analysis` or
+/// a name under it.
 pub(crate) fn check_analysis_import(context: &mut Context<'_, '_>, name: &Identifier<'_>) {
     let imported = php_name(name);
     let is_analysis = imported.eq_ignore_ascii_case(b"Sharp\\Analysis")
         || imported.get(..15).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"Sharp\\Analysis\\"));
     let file = String::from_utf8_lossy(&context.source_file.name).into_owned();
-    if context.source_file.is_standard_library || !is_analysis || context.settings.extension_host_files.contains(&file)
-    {
+    if context.source_file.is_standard_library || !is_analysis || file.starts_with("checks/") {
         return;
     }
 
     context.collector.report_with_code(
-        IssueCode::AnalysisOutsideHost,
-        Issue::error("`Sharp.Analysis` serves extension hosts, and only a host's files import it.")
+        IssueCode::AnalysisOutsideChecks,
+        Issue::error("`Sharp.Analysis` serves a project's checks, and only the files of `checks/` import it.")
             .with_annotation(Annotation::primary(name.span()).with_message("Imported here."))
-            .with_help("Move this file into the folder of an extension host's `file`, whose files the host loads."),
+            .with_help("Move this file into `checks/`, whose classes the build runs."),
     );
 }
 

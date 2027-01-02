@@ -1,14 +1,12 @@
-//! Inspect and validate configured external extension hosts.
+//! Inspect the configured extensions, of which a project has none.
 
 use std::process::ExitCode;
 
 use clap::Parser;
 use clap::Subcommand;
 
-use crate::commands::compile::compile_for_hosts;
 use crate::config::Configuration;
 use crate::error::Error;
-use crate::extensions::initialize_external_linter;
 
 /// Manage external extensions configured for this workspace.
 #[derive(Parser, Debug)]
@@ -26,76 +24,19 @@ enum ExtensionSubcommand {
         #[arg(long)]
         json: bool,
     },
-    /// Start every configured host and validate its registration.
+    /// Validate every configured extension.
     Validate,
 }
 
 impl ExtensionCommand {
-    pub fn execute(self, configuration: Configuration) -> Result<ExitCode, Error> {
-        let enabled_hosts = configuration.extension_hosts.iter().filter(|(_, host)| host.enabled).collect::<Vec<_>>();
-        let (extension_hosts, _) = compile_for_hosts(&configuration)?;
-        let external =
-            initialize_external_linter(&extension_hosts, configuration.php_version, &configuration.environment)
-                .map_err(mago_orchestrator::OrchestratorError::from)?;
-
+    pub fn execute(self, _configuration: Configuration) -> Result<ExitCode, Error> {
         match self.command {
-            ExtensionSubcommand::List { json } => {
-                if json {
-                    let extensions = external.as_ref().map_or(&[][..], |external| external.extensions());
-                    let hosts = enabled_hosts.iter().map(|(host, host_configuration)| {
-                        serde_json::json!({
-                            "host": host,
-                            "file": host_configuration.file,
-                        })
-                    });
-                    let extensions = extensions.iter().map(|extension| {
-                        serde_json::json!({
-                            "identifier": extension.identifier,
-                            "name": extension.name,
-                            "version": extension.version,
-                            "linter-rules": extension.rules.iter().map(|rule| serde_json::json!({
-                                "code": rule.code,
-                                "name": rule.name,
-                                "description": rule.description,
-                                "default-level": rule.default_level,
-                                "default-enabled": rule.default_enabled,
-                                "targets": rule.targets.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                            })).collect::<Vec<_>>(),
-                        })
-                    });
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&serde_json::json!({
-                            "hosts": hosts.collect::<Vec<_>>(),
-                            "extensions": extensions.collect::<Vec<_>>(),
-                        }))?
-                    );
-                } else if let Some(external) = external {
-                    println!("Extension hosts:");
-                    for (host, host_configuration) in &enabled_hosts {
-                        println!("  {host} ({})", host_configuration.file.display());
-                    }
-
-                    println!("Registered extensions:");
-                    for extension in external.extensions() {
-                        println!("{} ({})", extension.name, extension.identifier);
-                        println!("  Version: {}", extension.version);
-                        println!("  Linter rules: {}", extension.rules.len());
-                        for rule in &extension.rules {
-                            println!("    {} ({})", rule.code, rule.default_level);
-                        }
-                    }
-                } else {
-                    println!("No external extensions are configured.");
-                }
+            ExtensionSubcommand::List { json: true } => {
+                let none = serde_json::json!({ "hosts": [], "extensions": [] });
+                println!("{}", serde_json::to_string_pretty(&none)?);
             }
-            ExtensionSubcommand::Validate => {
-                if let Some(external) = external {
-                    let extensions = external.extensions().len();
-                    println!("Validated {extensions} extension(s) from {} host(s).", enabled_hosts.len());
-                } else {
-                    println!("No external extensions are configured.");
-                }
+            ExtensionSubcommand::List { json: false } | ExtensionSubcommand::Validate => {
+                println!("No external extensions are configured.");
             }
         }
 

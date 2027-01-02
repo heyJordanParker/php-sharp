@@ -12,6 +12,8 @@ pub mod analyze;
 pub mod auth;
 pub mod build;
 mod changes;
+#[cfg(feature = "native")]
+pub mod checks;
 pub mod compile;
 pub mod convert;
 pub mod cst;
@@ -38,6 +40,8 @@ pub mod native;
 mod outcome;
 pub mod outline;
 pub mod packages;
+#[cfg(feature = "native")]
+pub mod program;
 pub mod project;
 pub mod project_shape;
 pub mod publish;

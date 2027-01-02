@@ -354,7 +354,6 @@ fn property_requires_initialization(
         context.source_file,
         declaring_class_metadata,
         property,
-        context.external_analysis_session,
     ) {
         return Ok(false);
     }

@@ -70,7 +70,6 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for MethodPartialApplication<'arena>
                     identifier,
                     metadata: method_metadata,
                     inferred_return_type: None,
-                    effective_signature: None,
                     method_context: Some(MethodTargetContext {
                         invocation_kind: MethodInvocationKind::Instance,
                         declaring_method_id: Some(resolved_method.method_identifier),
@@ -135,7 +134,6 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for MethodPartialApplication<'arena>
                     identifier,
                     metadata: method_metadata,
                     inferred_return_type: None,
-                    effective_signature: None,
                     method_context: Some(method_target_context),
                     span: self.method.span(),
                 };

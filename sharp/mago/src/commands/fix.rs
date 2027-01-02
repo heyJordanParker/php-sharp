@@ -7,11 +7,8 @@ use std::process::ExitCode;
 
 use clap::ColorChoice;
 use clap::Parser;
-use mago_analyzer::code::IssueCode;
-use mago_extension_api::WorkerError;
 use mago_hash::HashSet;
 use mago_hash::HashSetExt;
-use mago_reporting::Issue;
 use strum::Display;
 
 use crate::commands::analyze::AnalyzeCommand;
@@ -116,7 +113,8 @@ impl FixCommand {
 
                 tracing::info!("Running {tool} (fix pass {pass}).");
 
-                let result = without_failed_hosts(&mut configuration, |configuration| {
+                let result = {
+                    let configuration = configuration.clone();
                     let path = if reads_only_php { plain_php.clone() } else { self.path.clone() };
                     let reporting = reporting.clone();
                     match tool {
@@ -130,7 +128,7 @@ impl FixCommand {
                             FormatCommand { path, ..FormatCommand::default() }.execute(configuration, color_choice)
                         }
                     }
-                })?;
+                }?;
 
                 if result.exit_code != ExitCode::SUCCESS {
                     outcome.exit_code = ExitCode::FAILURE;
@@ -147,107 +145,6 @@ impl FixCommand {
 /// Whether `path` names a PHP# file, a `.sharp` file or a `.sharphtml` view.
 fn is_sharp_file(path: &std::path::Path) -> bool {
     path.extension().is_some_and(|extension| extension == SHARP_EXTENSION || extension == MARKUP_EXTENSION)
-}
-
-/// Runs one tool of a fix pass, `run`, with every extension host of `configuration` that starts. A host that fails to
-/// start or fails while the tool runs, as one that loads a file the compile refuses, is reported and left out of this
-/// pass and every later one, so the fix that would clear its failure still runs.
-///
-/// # Errors
-///
-/// Returns the tool's error when no host failed.
-fn without_failed_hosts(
-    configuration: &mut Configuration,
-    mut run: impl FnMut(Configuration) -> Result<CommandOutcome, Error>,
-) -> Result<CommandOutcome, Error> {
-    loop {
-        match run(configuration.clone()) {
-            Err(error) => {
-                let Some(host) = failed_host(&error).filter(|host| configuration.extension_hosts.contains_key(host))
-                else {
-                    return Err(error);
-                };
-                if host_failure(&error).is_some_and(|failure| failure.refused_by_engine) {
-                    return Err(error);
-                }
-                if !matches!(error, Error::FailedExtensionHost(_)) {
-                    tracing::error!("{error}");
-                }
-                tracing::warn!("Fixing without the extension host `{host}`, which failed.");
-                configuration.extension_hosts.remove(&host);
-            }
-            outcome => return outcome,
-        }
-    }
-}
-
-/// The failure of an extension host that `error` holds.
-pub(crate) struct HostFailure {
-    /// The host's name.
-    pub(crate) host: String,
-    /// Why it failed, as `could not load: …`.
-    pub(crate) why: String,
-    /// Whether the engine refused to load the host at all, as for a standard library built for other native bodies,
-    /// which no fix in the project changes.
-    pub(crate) refused_by_engine: bool,
-}
-
-impl HostFailure {
-    /// The error a run reports the failure as, beside the errors of the code it checks.
-    pub(crate) fn issue(&self) -> Issue {
-        Issue::error(format!("The extension host `{}` failed: {}", self.host, self.why))
-            .with_code(IssueCode::FailedExtensionHost.as_str())
-    }
-}
-
-/// The failure of the extension host that `error` holds, when it holds one.
-pub(crate) fn host_failure(error: &Error) -> Option<HostFailure> {
-    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
-    while let Some(current) = cause {
-        if let Some(
-            failure @ (WorkerError::Load { host, .. }
-            | WorkerError::Remote { host, .. }
-            | WorkerError::Failed { host, .. }
-            | WorkerError::Timeout { host, .. }),
-        ) = current.downcast_ref::<WorkerError>()
-        {
-            let refused_by_engine =
-                matches!(failure, WorkerError::Load { message, .. } if message.contains(ENGINE_REFUSAL));
-            let why = failure.to_string();
-            let why = why.strip_prefix(&format!("extension host `{host}` ")).unwrap_or(&why).to_owned();
-
-            return Some(HostFailure { host: host.clone(), why, refused_by_engine });
-        }
-        cause = current.source();
-    }
-
-    None
-}
-
-/// How the engine's refusal of a project compiled against other native bodies starts, `ext/sharp/sharp.c`'s
-/// `sharp_native_refusal`.
-const ENGINE_REFUSAL: &str = "This project was compiled ";
-
-/// The extension host whose failure `error` holds, when it holds one.
-pub(crate) fn failed_host(error: &Error) -> Option<String> {
-    if let Error::FailedExtensionHost(host) = error {
-        return Some(host.clone());
-    }
-    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
-    while let Some(current) = cause {
-        if let Some(
-            WorkerError::Load { host, .. }
-            | WorkerError::Remote { host, .. }
-            | WorkerError::Failed { host, .. }
-            | WorkerError::Timeout { host, .. },
-        ) = current.downcast_ref::<WorkerError>()
-        {
-            return Some(host.clone());
-        }
-        cause = current.source();
-    }
-
-    None
 }
 
 fn run_until_stable(

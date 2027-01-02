@@ -310,10 +310,7 @@ pub fn analyze_and_store_argument_type<'ctx, 'arena>(
     {
         let target_kind_str = invocation_target.guess_kind(context);
         let target_name_str = invocation_target.guess_name(context);
-        let parameter_label = invocation_target.get_effective_parameter_name(argument_offset).map_or_else(
-            || format!("#{}", invocation_target.argument_number(argument_offset)),
-            |name| format!("`{}`", display_variable_name(context, name.as_bytes())),
-        );
+        let parameter_label = format!("#{}", invocation_target.argument_number(argument_offset));
 
         context.collector.report_with_code(
             IssueCode::InvalidPassByReference,
@@ -472,10 +469,7 @@ pub fn refuses_async_for_any_value<'arena>(
     let Some(value) = crate::async_call::async_value(context.codebase, input_type) else {
         return false;
     };
-    let argument_subject = invocation_target.get_effective_parameter_name(argument_offset).map_or_else(
-        || format!("Argument #{}", invocation_target.argument_number(argument_offset)),
-        |name| format!("Argument `{}`", display_variable_name(context, name.as_bytes())),
-    );
+    let argument_subject = format!("Argument #{}", invocation_target.argument_number(argument_offset));
     let target_kind_str = invocation_target.guess_kind(context);
     let target_name_str = invocation_target.guess_name(context);
     context.collector.report_with_code(
@@ -513,15 +507,8 @@ pub fn verify_argument_type<'arena>(
 ) -> bool {
     expect_value(context, input_expression.span(), parameter_type);
     let target_kind_str = invocation_target.guess_kind(context);
-    let effective_parameter_name = invocation_target.get_effective_parameter_name(argument_offset);
-    let argument_label = effective_parameter_name.map_or_else(
-        || format!("argument #{}", invocation_target.argument_number(argument_offset)),
-        |name| format!("`{}`", display_variable_name(context, name.as_bytes())),
-    );
-    let argument_subject = effective_parameter_name.map_or_else(
-        || format!("Argument #{}", invocation_target.argument_number(argument_offset)),
-        |name| format!("Argument `{}`", display_variable_name(context, name.as_bytes())),
-    );
+    let argument_label = format!("argument #{}", invocation_target.argument_number(argument_offset));
+    let argument_subject = format!("Argument #{}", invocation_target.argument_number(argument_offset));
     let shown_parameter_type = shown_parameter_type(context, invocation_target, parameter_type);
     if crate::async_lambda::refuses_lambda_argument(
         context,

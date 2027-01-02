@@ -411,14 +411,8 @@ pub(crate) fn analyze_operator_call<'arena>(
     artifacts.record_call_target(span, CallTarget::FunctionLike { callee: identifier, class: None });
     artifacts.symbol_references.add_reference_for_method_call(codebase, scope, &method);
 
-    let target = InvocationTarget::FunctionLike {
-        identifier,
-        metadata,
-        inferred_return_type: None,
-        effective_signature: None,
-        method_context: None,
-        span,
-    };
+    let target =
+        InvocationTarget::FunctionLike { identifier, metadata, inferred_return_type: None, method_context: None, span };
     for (offset, ((operand, operand_type), parameter)) in operands.iter().zip(&metadata.parameters).enumerate() {
         if let Some(parameter_type) = parameter.get_type_metadata() {
             let parameter_type = expand(&parameter_type.type_union);

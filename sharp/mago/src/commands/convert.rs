@@ -4,9 +4,7 @@
 //! The types come from the project's own analysis, run as `mago analyze` runs it. Before it writes a file, the command
 //! analyzes the converted text against the whole project and compiles it in memory, and keeps the file plain PHP when
 //! the converted file has any error or warning, another file gains an error or a warning decision 9 doesn't expect, or
-//! the compile refuses a file it accepted before. The project's `ignore` entries and baseline hide an extension host
-//! rule's issue there, as `mago compile` hides it, and never one of the language's (spec section 27). The extension
-//! hosts load the project's classes, so each file it writes that their compile takes in starts the analysis again. Git
+//! the compile refuses a file it accepted before. Git
 //! is the undo: a file converts only as the last commit holds it, a git that can't read the repository stops the run
 //! with git's reason, and the command records each rename in the index as `git mv` does, so the index holds the rename
 //! alone, git's history follows the file through it, and the `.php` file `mago compile` later writes at the old path is
@@ -92,7 +90,6 @@ use mago_word::word;
 
 use crate::commands::analyze::decode_prelude;
 use crate::commands::analyze::server_settings;
-use crate::commands::compile::compile_for_hosts;
 use crate::commands::compile::library_codex;
 use crate::commands::compile::project_database;
 use crate::commands::compile::standard_library;
@@ -100,7 +97,6 @@ use crate::commands::compile::whole_workspace;
 use crate::commands::outcome::CommandOutcome;
 use crate::config::Configuration;
 use crate::error::Error;
-use crate::extensions::start_external_analyzer;
 use crate::externs::Externs;
 use crate::externs::Line;
 use crate::externs::imported;
@@ -180,7 +176,7 @@ struct Found {
     files: BTreeSet<Vec<u8>>,
 }
 
-/// What every proof of one command shares: the project's configuration, what it hides of a host rule's issues, and
+/// What every proof of one command shares: the project's configuration, and
 /// the standard library its compile lowers against, with the library's codex.
 struct Prover<'configuration> {
     configuration: &'configuration Configuration,
@@ -191,11 +187,9 @@ struct Prover<'configuration> {
     externs: Externs,
 }
 
-/// One analysis of the project with fresh extension hosts, as `mago analyze` runs it, with converted files in place of
-/// their plain ones. Fresh hosts every time make each proof comparable with the plain project's: hosts that analyze
-/// the same project twice report what the first pass left behind.
+/// One analysis of the project, as `mago analyze` runs it, with converted files in place of their plain ones.
 struct Session<'configuration> {
-    /// Keeps the extension hosts the server analyzes with running.
+    /// Keeps the orchestrator the server analyzes with alive.
     _orchestrator: Orchestrator<'configuration>,
     server: Server,
 }
@@ -211,7 +205,7 @@ struct Outcome {
     externs: Option<(Vec<u8>, Vec<u8>, Vec<u8>)>,
     /// The warnings decision 9 expects.
     expected: Vec<Found>,
-    /// How many proofs of the converted files ran, each a whole analysis of the project with fresh extension hosts.
+    /// How many proofs of the converted files ran, each a whole analysis of the project.
     proofs: usize,
     /// Whether the run itself failed: a proof could not finish, the written files' proof did not hold, a write failed
     /// or a lowering panicked. A file that stays plain PHP fails nothing, since the report says why.
@@ -318,7 +312,7 @@ impl ConvertCommand {
     /// and reports `outcome` with what they add to it.
     fn convert_checked(
         self,
-        mut configuration: Configuration,
+        configuration: Configuration,
         color_choice: ColorChoice,
         mut outcome: Outcome,
         checked: Checked,
@@ -337,7 +331,6 @@ impl ConvertCommand {
             outcome.report(self.dry_run, color_choice);
             return Ok((outcome.exit_code(), outcome));
         };
-        configuration.extension_hosts = compile_for_hosts(&configuration)?.0;
         let Some((prover, mut session)) = Prover::new(&configuration, color_choice, root, externs)? else {
             outcome.report(self.dry_run, color_choice);
             return Ok((ExitCode::FAILURE, outcome));
@@ -446,9 +439,6 @@ impl ConvertCommand {
                 tracing::error!("{name} could not be written, so it and the files after it stay plain PHP: {error}");
             }
             outcome.converted.truncate(written);
-            if written > 0 && !prover.prove_written(&plain, &accepted[..written]) {
-                outcome.failed = true;
-            }
         }
 
         outcome.report(self.dry_run, color_choice);
@@ -482,7 +472,7 @@ impl<'configuration> Prover<'configuration> {
         Ok(Some((prover, session)))
     }
 
-    /// A session of the project with fresh extension hosts, each of `swaps` in place of its plain file, and the
+    /// A session of the project, each of `swaps` in place of its plain file, and the
     /// declarations file with the lines they need.
     fn open(&self, swaps: &[&Candidate]) -> Result<Session<'configuration>, Error> {
         let (orchestrator, mut database) = load(self.configuration, self.color_choice)?;
@@ -520,8 +510,7 @@ impl<'configuration> Prover<'configuration> {
     /// [`Session::reached`] finds them, and the first part is the rest of the set. When no file of the set can bring an
     /// issue, the parts are the set's halves. When the first part is accepted whole and the second is one file, the
     /// proof that split them was that file on top of what is accepted, so its issues keep the file plain PHP with no
-    /// proof more. Every proof is a whole analysis with fresh hosts, so each split costs a proof, and each stops its
-    /// hosts before the parts start theirs. A proof that can't finish, as when a host's hook makes no progress, logs its
+    /// proof more. Every proof is a whole analysis, so each split costs a proof. A proof that can't finish logs its
     /// error once and keeps the files of its set plain PHP, each naming the proof.
     fn prove(
         &self,
@@ -606,7 +595,7 @@ impl<'configuration> Prover<'configuration> {
                 .into_iter()
                 .filter(|reached| !reached.is_empty())
                 .min_by_key(Vec::len);
-            // Each part's proof starts hosts of its own, so this proof's hosts and analysis stop first, and only the
+            // Each part's proof starts an analysis of its own, so this proof's analysis stops first, and only the
             // issues that can keep the second part's one file plain stay.
             drop(session);
             drop(expected);
@@ -630,45 +619,6 @@ impl<'configuration> Prover<'configuration> {
             }
             return self.prove(plain, candidates, accepted, second, outcome);
         }
-    }
-
-    /// Whether `written`, the converted files a run wrote, keep the project as `plain` found it with hosts that load
-    /// them. The extension hosts load the project's own classes, so once their compile takes the written files in,
-    /// fresh hosts prove the project again (spec section 27). A compile or proof that fails, and each issue the written
-    /// files add, is logged as an error, as git holds their plain PHP.
-    fn prove_written(&self, plain: &Proof, written: &[&Candidate]) -> bool {
-        match compile_for_hosts(self.configuration) {
-            Ok((_, false)) => return true,
-            Ok(_) => {}
-            Err(error) => {
-                tracing::error!(
-                    "The converted files could not be compiled for the extension hosts, so no hosts that load them proved the project, and git holds their plain PHP: {error}"
-                );
-                return false;
-            }
-        }
-        tracing::info!("The extension hosts load the converted files, so fresh hosts prove the project again.");
-        let judgement = match self.open(&[]).and_then(|mut session| session.proof(self)) {
-            Ok(proof) => judge(plain, &proof, written),
-            Err(error) => {
-                tracing::error!(
-                    "Fresh hosts that load the converted files could not prove the project, and git holds its plain PHP: {error}"
-                );
-                return false;
-            }
-        };
-        for (name, found) in &judgement.own {
-            let name = display(&sharp_name(name));
-            tracing::error!("{name} adds issues once the extension hosts load it, and git holds its plain PHP:");
-            for found in found {
-                tracing::error!("  {}", found.written);
-            }
-        }
-        for found in &judgement.others {
-            tracing::error!("The converted files add an issue with the hosts that load them: {}", found.written);
-        }
-
-        judgement.own.is_empty() && judgement.others.is_empty()
     }
 }
 
@@ -791,7 +741,7 @@ impl<'configuration> Session<'configuration> {
     }
 }
 
-/// A fresh orchestrator with the project's extension hosts started, as `mago analyze` starts them, and the project's
+/// A fresh orchestrator and the project's
 /// database as `mago compile` builds it, the standard library's and each package's PHP# files included, so the proof
 /// lowers each converted file with the library's inline forms, as `mago compile` does.
 fn load(
@@ -799,15 +749,6 @@ fn load(
     color_choice: ColorChoice,
 ) -> Result<(Orchestrator<'_>, Database<'static>), Error> {
     let orchestrator = whole_workspace(configuration, color_choice, false)?;
-    if let Some(external_analyzer) = start_external_analyzer(
-        &configuration.extension_hosts,
-        configuration.php_version,
-        &[],
-        false,
-        &configuration.environment,
-    ) {
-        orchestrator.set_external_analyzer_handle(external_analyzer);
-    }
     let (database, _) = project_database(&orchestrator, &configuration.source.workspace)?;
 
     Ok((orchestrator, database))
@@ -1435,7 +1376,6 @@ mod tests {
     use mago_reporting::Issue;
 
     use super::*;
-    use crate::commands::compile::hosts_folder_of;
     use crate::config::CliOverrides;
     use crate::config::test_environment;
 
@@ -1622,289 +1562,6 @@ mod tests {
         assert_eq!(outcome.proofs, 2);
     }
 
-    /// An extension host whose one plugin appends to the log `HOST_LOG` names: `start` and the worker's process id as
-    /// an interpreter starts the worker, `exit` and the id as it ends, and `proof` and how many workers the log names
-    /// alive as each analysis starts. Its after-analysis hooks never finish, and log `hang`, in the proof `HANGS_IN`
-    /// names: `the second proof of one sink`, logging `one sink` and the sink of each analysis that converts one,
-    /// or `the proof of the written files`, the first whose converted files are on disk.
-    const HOST_COUNTING_ITS_WORKERS: &str = r#"<?php
-
-declare(strict_types=1);
-
-use Sharp\Analysis\Analyzer\AfterAnalysisContext;
-use Sharp\Analysis\Analyzer\AfterAnalysisHook;
-use Sharp\Analysis\Analyzer\BeforeAnalysisContext;
-use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
-use Sharp\Analysis\Analyzer\Plugin;
-use Sharp\Analysis\Analyzer\PluginDefinition;
-use Sharp\Analysis\Analyzer\PluginRegistry;
-use Sharp\Analysis\Extension;
-use Sharp\Analysis\Worker;
-
-$log = getenv('HOST_LOG');
-$worker = random_int(1, 0xFFFFFFFF);
-file_put_contents($log, "start {$worker}\n", FILE_APPEND | LOCK_EX);
-register_shutdown_function(static fn() => file_put_contents($log, "exit {$worker}\n", FILE_APPEND | LOCK_EX));
-
-final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHook
-{
-    public function __construct(
-        private readonly string $log,
-        private readonly ?string $hangsIn,
-    ) {}
-
-    public PluginDefinition $definition { get
-    {
-        return new PluginDefinition('counts-workers', 'Counts workers', 'Logs the workers alive as each analysis starts.');
-    } }
-
-    public function register(PluginRegistry $registry): void
-    {
-        $registry->registerBeforeAnalysisHook($this);
-        $registry->registerAfterAnalysisHook($this);
-    }
-
-    public function beforeAnalysis(BeforeAnalysisContext $context): void
-    {
-        $alive = 0;
-        foreach (file($this->log, FILE_IGNORE_NEW_LINES) as $line) {
-            $alive += match (explode(' ', $line)[0]) {
-                'start' => 1,
-                'exit' => -1,
-                default => 0,
-            };
-        }
-        file_put_contents($this->log, "proof {$alive}\n", FILE_APPEND | LOCK_EX);
-    }
-
-    public function afterAnalysis(AfterAnalysisContext $context): void
-    {
-        $converted = [];
-        foreach ($context->analysis->files as $file) {
-            if (str_ends_with($file->file, '.sharp')) {
-                $converted[] = $file->file;
-            }
-        }
-        $hung = match ($this->hangsIn) {
-            'the second proof of one sink' => $this->secondProofOfOneSink($converted),
-            'the proof of the written files' => $converted !== [] && is_file($converted[0]) ? 'written' : null,
-            default => null,
-        };
-        if ($hung === null) {
-            return;
-        }
-
-        file_put_contents($this->log, "hang {$hung}\n", FILE_APPEND | LOCK_EX);
-        while (true) {
-        }
-    }
-
-    /**
-     * Logs the sink of an analysis that converts one, and returns it in the second such analysis.
-     *
-     * @param list<string> $converted
-     */
-    private function secondProofOfOneSink(array $converted): ?string
-    {
-        $sinks = array_values(array_filter($converted, static fn(string $file): bool => str_contains($file, '/Sink')));
-        if (count($sinks) !== 1) {
-            return null;
-        }
-
-        $before = substr_count((string) file_get_contents($this->log), 'one sink ');
-        file_put_contents($this->log, "one sink {$sinks[0]}\n", FILE_APPEND | LOCK_EX);
-
-        return $before === 1 ? $sinks[0] : null;
-    }
-}
-
-(new Worker(new Extension('counts-workers', 'Counts workers', '0.0.0', analyzerPlugins: [
-    new CountsWorkers($log, getenv('HANGS_IN') ?: null),
-])))->run();
-"#;
-
-    /// Fails the test unless the PHP SDK's Composer dependencies are installed, which `sharp/bin/build-mago` installs.
-    fn require_php_sdk() {
-        assert!(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/autoload.php").is_file(),
-            "The PHP SDK isn't installed: run `composer install` in sharp/mago."
-        );
-    }
-
-    /// The configuration of a project at `root` of `files`, as [`project`] builds it, with an extension host `counter` of
-    /// [`HOST_COUNTING_ITS_WORKERS`] with a deadline of 1.5 s of CPU time and so a backstop of 15 s of wall time, which
-    /// logs to `host.log`, and never finishes the after-analysis hooks of the proof `hangs_in` names, where it spins
-    /// until the deadline stops it. Each proof's hooks finish in under 1 s, so a loaded machine that stops one for
-    /// seconds still lets it finish.
-    fn hosted(root: &Path, files: &[(String, String)], hangs_in: Option<&str>) -> Configuration {
-        project(root, files);
-        std::fs::create_dir_all(root.join("tools")).unwrap();
-        std::fs::write(root.join("tools/host.php"), HOST_COUNTING_ITS_WORKERS).unwrap();
-        let mut manifest: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(root.join("composer.json")).unwrap()).unwrap();
-        let mut environment = serde_json::json!({"HOST_LOG": root.join("host.log").display().to_string()});
-        if let Some(proof) = hangs_in {
-            environment["HANGS_IN"] = proof.into();
-        }
-        manifest["extra"] = serde_json::json!({"sharp": {"extension-hosts": {"counter": {
-            "file": "tools/host.php", "request-timeout-ms": 1500, "environment": environment}}}});
-        std::fs::write(root.join("composer.json"), manifest.to_string()).unwrap();
-
-        Configuration::load(
-            CliOverrides { workspace: Some(root.to_path_buf()), no_version_check: true, ..Default::default() },
-            test_environment(),
-        )
-        .unwrap()
-    }
-
-    /// What `run` logs at `info` and above on this thread, after what it returns. While one dispatcher exists, tracing
-    /// keeps a log line's interest from the dispatcher of the first thread to reach it, so a test running beside this
-    /// one with none would silence the line here: a second dispatcher, alive for the whole run, makes tracing ask every
-    /// one.
-    fn logged<T>(run: impl FnOnce() -> T) -> (T, String) {
-        static SECOND: std::sync::LazyLock<tracing::Dispatch> =
-            std::sync::LazyLock::new(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
-        std::sync::LazyLock::force(&SECOND);
-        let log = tempfile::NamedTempFile::new().unwrap();
-        let path = log.path().to_path_buf();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::INFO)
-            .with_writer(move || std::fs::OpenOptions::new().append(true).open(&path).unwrap())
-            .finish();
-        let value = tracing::subscriber::with_default(subscriber, run);
-
-        (value, std::fs::read_to_string(log.path()).unwrap())
-    }
-
-    /// Each proof stops its extension hosts before the next proof starts its own, so a split keeps none of the hosts of
-    /// the proofs it runs under. With one worker a host, one worker is alive as each analysis starts, where the six
-    /// proofs of three sinks, each split kept with its hosts while it proved its parts, had 1, 2, 3, 4, 3 and 2.
-    #[test]
-    fn each_proof_stops_its_hosts_before_the_next_proof_starts_its_own() {
-        require_php_sdk();
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let mut files: Vec<(String, String)> = (0..5).map(clean).collect();
-        files.extend((0..3).flat_map(sink));
-        let configuration = hosted(&root, &files, None);
-
-        let (_, outcome) = ConvertCommand { paths: vec![root.join("src/Contracts")], dry_run: true }
-            .run(configuration, ColorChoice::Never)
-            .unwrap();
-
-        let log = std::fs::read_to_string(root.join("host.log")).unwrap();
-        let alive: Vec<&str> = log.lines().filter_map(|line| line.strip_prefix("proof ")).collect();
-        assert_eq!(outcome.proofs, 6);
-        assert_eq!(alive, ["1"; 7], "{log}");
-    }
-
-    /// A proof that can't finish keeps the files it proves plain PHP with the error as their reason, and the run still
-    /// reports what every other proof found. The three sinks split as in the test above, so the fifth proof is one sink
-    /// on top of the five clean interfaces accepted, and the host's after-analysis hooks make no progress there.
-    #[test]
-    fn a_proof_that_cannot_finish_keeps_its_files_plain_php_and_the_run_reports_the_rest() {
-        require_php_sdk();
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let mut files: Vec<(String, String)> = (0..5).map(clean).collect();
-        files.extend((0..3).flat_map(sink));
-        let configuration = hosted(&root, &files, Some("the second proof of one sink"));
-
-        let ((exit_code, outcome), logged) = logged(|| {
-            ConvertCommand { paths: vec![root.join("src/Contracts")], dry_run: true }
-                .run(configuration, ColorChoice::Never)
-                .unwrap()
-        });
-
-        let log = std::fs::read_to_string(root.join("host.log")).unwrap();
-        let hung = log.lines().find_map(|line| line.strip_prefix("hang ")).expect(&log).replace(".sharp", ".php");
-        assert_eq!(exit_code, ExitCode::FAILURE);
-        assert_eq!(outcome.converted.len(), 5);
-        assert_eq!(outcome.proofs, 6);
-        let refused: Vec<String> = outcome.refused.keys().map(|name| display(name)).collect();
-        assert_eq!(refused, ["src/Contracts/Sink0.php", "src/Contracts/Sink1.php", "src/Contracts/Sink2.php"]);
-        for (name, reasons) in &outcome.refused {
-            if *name == hung.as_bytes() {
-                assert_eq!(reasons, &[format!("{hung}: proof 5 could not finish")]);
-            } else {
-                assert!(reasons.iter().all(|reason| reason.ends_with(", which converting it adds")), "{reasons:#?}");
-            }
-        }
-        assert_eq!(logged.matches(TIMEOUT).count(), 1, "{logged}");
-        assert!(
-            logged.contains(&format!("Proof 5 could not finish, so the files it proves stay plain PHP: {TIMEOUT}")),
-            "{logged}"
-        );
-    }
-
-    /// The error the host of [`hosted`] gives when its after-analysis hook makes no progress.
-    const TIMEOUT: &str = "Orchestrator error: Analysis error: Plugin Error: External plugin error: external analyzer worker failed: extension host `counter` made no progress for 1500 ms of CPU time in the after-analysis hooks of plugin `counts-workers`, in the hook `CountsWorkers`";
-
-    /// Once a run writes its files, fresh hosts that load them prove the project again. When that proof can't finish,
-    /// the files are written and git holds their plain PHP, so the run still names them, logs the error, and fails as
-    /// when those hosts find an issue.
-    #[test]
-    fn a_proof_of_the_written_files_that_cannot_finish_still_reports_them_and_fails() {
-        require_php_sdk();
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let configuration = hosted(&root, &[clean(0), clean(1)], Some("the proof of the written files"));
-
-        let ((exit_code, outcome), logged) = logged(|| {
-            ConvertCommand { paths: vec![root.join("src/Contracts")], dry_run: false }
-                .run(configuration, ColorChoice::Never)
-                .unwrap()
-        });
-
-        let log = std::fs::read_to_string(root.join("host.log")).unwrap();
-        assert!(log.contains("hang written"), "{log}");
-        assert_eq!(exit_code, ExitCode::FAILURE);
-        assert!(outcome.refused.is_empty(), "{:#?}", outcome.refused);
-        let converted: Vec<String> = outcome.converted.iter().map(|(name, _, _)| display(name)).collect();
-        assert_eq!(converted, ["src/Contracts/Clean0.php", "src/Contracts/Clean1.php"]);
-        assert!(root.join("src/Contracts/Clean1.sharp").exists() && !root.join("src/Contracts/Clean1.php").exists());
-        assert!(
-            logged.contains(&format!(
-                "Fresh hosts that load the converted files could not prove the project, and git holds its plain PHP: {TIMEOUT}"
-            )),
-            "{logged}"
-        );
-    }
-
-    /// Once a run writes its files, the project is compiled for the extension hosts so they load them. When that
-    /// compile fails, here because the hosts' folder in Mago's cache is a file, no hosts prove the written files, so
-    /// the run still names them, logs the error, and fails as when those hosts find an issue.
-    #[test]
-    fn a_compile_of_the_written_files_for_the_hosts_that_fails_still_reports_them_and_fails() {
-        require_php_sdk();
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let configuration = hosted(&root, &[clean(0), clean(1)], None);
-        let folder = hosts_folder_of(&configuration, &root).unwrap();
-        std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
-        std::fs::write(&folder, "").unwrap();
-
-        let (ran, logged) = logged(|| {
-            ConvertCommand { paths: vec![root.join("src/Contracts")], dry_run: false }
-                .run(configuration, ColorChoice::Never)
-        });
-        std::fs::remove_file(&folder).unwrap();
-
-        let (exit_code, outcome) = ran.unwrap();
-        assert_eq!(exit_code, ExitCode::FAILURE);
-        assert!(outcome.refused.is_empty(), "{:#?}", outcome.refused);
-        let converted: Vec<String> = outcome.converted.iter().map(|(name, _, _)| display(name)).collect();
-        assert_eq!(converted, ["src/Contracts/Clean0.php", "src/Contracts/Clean1.php"]);
-        assert!(root.join("src/Contracts/Clean1.sharp").exists() && !root.join("src/Contracts/Clean1.php").exists());
-        assert!(
-            logged.contains(
-                "The converted files could not be compiled for the extension hosts, so no hosts that load them proved the project, and git holds their plain PHP: "
-            ),
-            "{logged}"
-        );
-    }
-
     /// One of thirteen interfaces adds an issue in its plain PHP implementer, which points into the interface. The
     /// implementer also names the other twelve, so an edit of any of them makes the analysis re-analyze it, and only
     /// the file the issue points into tells the interface apart. The first proof finds the issue and sets the interface
@@ -2053,48 +1710,6 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
                 format!("{} is outside the workspace {}.", outside.display(), root.display()),
             ]
         );
-        assert_eq!(outcome.proofs, 0);
-    }
-
-    /// A run whose every file is refused before its proof, here by its shape, starts no extension host, and succeeds:
-    /// the file stays plain PHP with its reason.
-    #[test]
-    fn a_run_whose_every_file_is_refused_by_its_shape_starts_no_extension_host() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let script =
-            ("Contracts/helpers.php".to_owned(), "<?php\n\nfunction helper(): int\n{\n    return 1;\n}\n".to_owned());
-        project(&root, &[script]);
-        let started = root.join("host-started");
-        std::fs::create_dir_all(root.join("tools")).unwrap();
-        std::fs::write(
-            root.join("tools/host.php"),
-            "<?php\n\nfile_put_contents(getenv('STARTED'), \"started\\n\", FILE_APPEND);\n",
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("composer.json"),
-            serde_json::json!({"type": "library", "require": {"php": "^8.5"},
-                "autoload": {"psr-4": {"Generated\\": "src/"}},
-                "extra": {"sharp": {"extension-hosts": {"proof": {"file": "tools/host.php",
-                    "environment": {"STARTED": started.display().to_string()}}}}}})
-            .to_string(),
-        )
-        .unwrap();
-        let configuration = Configuration::load(
-            CliOverrides { workspace: Some(root.clone()), no_version_check: true, ..Default::default() },
-            test_environment(),
-        )
-        .unwrap();
-
-        let run = ConvertCommand { paths: vec![root.join("src/Contracts")], dry_run: true }
-            .run(configuration, ColorChoice::Never);
-
-        assert!(!started.exists(), "the run started the extension host");
-        let (exit_code, outcome) = run.unwrap();
-        assert_eq!(exit_code, ExitCode::SUCCESS);
-        let refused: Vec<String> = outcome.refused.values().flatten().cloned().collect();
-        assert_eq!(refused, ["src/Contracts/helpers.php: it declares no class, interface or enum, so it is a script"]);
         assert_eq!(outcome.proofs, 0);
     }
 

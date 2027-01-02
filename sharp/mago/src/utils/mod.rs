@@ -133,7 +133,6 @@ pub(crate) fn create_orchestrator<'a>(
             diff: enable_diff,
             library_package: is_library_package(&configuration.source.workspace),
             plain_uses: configuration.is_sharp_toml_project,
-            extension_host_files: configuration.host_files.clone(),
             project_packages: project_packages(&configuration.source.workspace),
             ..AnalyzerSettings::new(configuration.php_version)
         },

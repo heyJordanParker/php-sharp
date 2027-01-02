@@ -99,10 +99,10 @@ use crate::context::scope::control_action::ControlAction;
 use crate::context::scope::var_has_root;
 use crate::error::AnalysisError;
 use crate::expression::instantiation::analyze_anonymous_class_constructor;
-use crate::external::Listing;
 use crate::formula::get_formula;
 use crate::formula::negate_or_synthesize;
 use crate::formula::with_named_locals;
+use crate::listing::Listing;
 use crate::plugin::ExpressionHookResult;
 use crate::plugin::context::HookContext;
 use crate::plugin::hook::NamedCall;
@@ -168,8 +168,6 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Expression<'arena> {
         artifacts: &mut AnalysisArtifacts,
     ) -> Result<(), AnalysisError> {
         ensure_sufficient_stack(|| {
-            artifacts.record_variable_definedness(Node::Expression(self), block_context);
-
             if context.plugin_registry.has_expression_hooks() {
                 let mut hook_context = HookContext::new(context, block_context, artifacts);
                 let expression_hook_result = context.plugin_registry.before_expression(self, &mut hook_context)?;

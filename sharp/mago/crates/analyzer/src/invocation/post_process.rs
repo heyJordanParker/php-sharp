@@ -1587,7 +1587,6 @@ fn apply_plugin_assertions<'ctx, 'arena>(
         artifacts,
         identifier,
         invocation,
-        context.external_analysis_session,
     ) else {
         return Ok(());
     };

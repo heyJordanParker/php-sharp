@@ -69,7 +69,6 @@ use crate::error::AnalysisError;
 use crate::expression::is_refused_type;
 use crate::expression::with::CREATED_OBJECT_PREFIX;
 use crate::expression::with::is_set_by_with;
-use crate::external::PropertyAccessKind;
 use crate::invocation::analyzer::report_type_arguments_without_equality;
 use crate::invocation::infer_parameter_templates_from_argument;
 use crate::invocation::rename_trait_objects;
@@ -86,7 +85,6 @@ use crate::resolver::extension::resolve_extension;
 use crate::resolver::method::check_call_through_readonly;
 use crate::resolver::method::get_receiver_atomics;
 use crate::resolver::method::object_member_issue;
-use crate::resolver::method::run_forwarded_methods;
 use crate::resolver::selector::resolve_member_selector;
 use crate::statement::class_like::machine::CaseMember;
 use crate::statement::class_like::machine::check_case_member;
@@ -566,33 +564,21 @@ pub fn resolve_instance_properties<'ctx, 'ast, 'arena>(
                 continue;
             }
 
-            let resolved_property = match resolve_external_property(
+            let resolved_property = find_property_in_class(
                 context,
+                block_context,
+                artifacts,
                 classname,
                 *prop_name,
-                property_selector.span(),
+                property_selector,
+                object_expression,
                 object,
-                for_assignment,
+                written_atomic,
+                operator_span,
+                written,
                 &mut result,
-            )? {
-                Some(ExternalPropertyResolution::Resolved(property)) => Some(property),
-                Some(ExternalPropertyResolution::Invalid) => None,
-                None => find_property_in_class(
-                    context,
-                    block_context,
-                    artifacts,
-                    classname,
-                    *prop_name,
-                    property_selector,
-                    object_expression,
-                    object,
-                    written_atomic,
-                    operator_span,
-                    written,
-                    &mut result,
-                    magic_method.is_some(),
-                ),
-            };
+                magic_method.is_some(),
+            );
 
             let Some(mut resolved_property) = resolved_property else {
                 result.has_invalid_path = true;
@@ -684,93 +670,6 @@ fn report_readonly_write(
         Issue::error(format!("{writer} cannot set {written}: {receiver} is readonly."))
             .with_annotation(Annotation::primary(property.span()).with_message("Written here."))
             .with_note("Through a `readonly` value, only `get` accessors and methods marked `readonly` run."),
-    );
-}
-
-enum ExternalPropertyResolution {
-    Resolved(ResolvedProperty),
-    Invalid,
-}
-
-fn resolve_external_property(
-    context: &mut Context<'_, '_>,
-    class: Word,
-    property: Word,
-    span: Span,
-    object: &TObject,
-    for_assignment: bool,
-    result: &mut PropertyResolutionResult,
-) -> Result<Option<ExternalPropertyResolution>, AnalysisError> {
-    if context.external_analysis_session.is_none() || !context.plugin_registry.may_have_property_type_provider() {
-        return Ok(None);
-    }
-
-    let property_without_dollar = trim_start_byte(property.as_bytes(), b'$');
-    let receiver_type = TUnion::from_atomic(TAtomic::Object(object.clone()));
-    let Some(effective) = context.plugin_registry.get_property_type(
-        context.codebase,
-        class,
-        property_without_dollar,
-        if for_assignment { PropertyAccessKind::Write } else { PropertyAccessKind::Read },
-        &receiver_type,
-        span,
-        context.external_analysis_session,
-    ) else {
-        return Ok(None);
-    };
-
-    if for_assignment {
-        let Some(write_type) = effective.write_type else {
-            report_external_invalid_property_access(context, class, property, span, true);
-            result.has_error_path = true;
-            return Ok(Some(ExternalPropertyResolution::Invalid));
-        };
-
-        result.has_unreadable_property |= effective.read_type.is_none();
-        return Ok(Some(ExternalPropertyResolution::Resolved(ResolvedProperty {
-            property_name: property,
-            declaring_class_id: None,
-            property_span: None,
-            property_type: write_type,
-            is_magic: true,
-            read_type: effective.read_type,
-        })));
-    }
-
-    let Some(read_type) = effective.read_type else {
-        report_external_invalid_property_access(context, class, property, span, false);
-        result.has_error_path = true;
-        return Ok(Some(ExternalPropertyResolution::Invalid));
-    };
-
-    Ok(Some(ExternalPropertyResolution::Resolved(ResolvedProperty {
-        property_name: property,
-        declaring_class_id: None,
-        property_span: None,
-        property_type: read_type,
-        is_magic: true,
-        read_type: None,
-    })))
-}
-
-fn report_external_invalid_property_access(
-    context: &mut Context<'_, '_>,
-    class: Word,
-    property: Word,
-    span: Span,
-    for_assignment: bool,
-) {
-    let class = context.codebase.get_class_like(class).map_or(class, |metadata| metadata.original_name);
-    let property = display_member(context, class, property);
-    let (code, action, direction) = if for_assignment {
-        (IssueCode::InvalidPropertyWrite, "write to", "read-only")
-    } else {
-        (IssueCode::InvalidPropertyRead, "read from", "write-only")
-    };
-    context.collector.report_with_code(
-        code,
-        Issue::error(format!("Cannot {action} extension-provided {direction} property `{property}`."))
-            .with_annotation(Annotation::primary(span).with_message(format!("This property is {direction}"))),
     );
 }
 
@@ -1300,29 +1199,6 @@ fn find_property_in_class<'ctx, 'ast, 'arena>(
                 find_property_in_intersection_types(context, named_object, prop_name, for_assignment)
         {
             return Some(resolved);
-        }
-
-        if has_magic_method
-            && !for_assignment
-            && let Some(forwarded) = context.plugin_registry.get_forwarded_call(
-                context.codebase,
-                context.source_file,
-                class_metadata.original_name,
-                trim_start_byte(prop_name.as_bytes(), b'$'),
-                true,
-                &TUnion::from_atomic(TAtomic::Object(object.clone())),
-                context.external_analysis_session,
-            )
-            && let Some(property_type) = run_forwarded_methods(context, forwarded.receiver, &forwarded.methods)
-        {
-            return Some(ResolvedProperty {
-                property_span: None,
-                property_name: prop_name,
-                declaring_class_id: Some(class_id),
-                property_type,
-                is_magic: true,
-                read_type: None,
-            });
         }
 
         // Spec section 14.3: a PHP# class reaches a property its plain PHP parent's `__get` or `__set` serves only

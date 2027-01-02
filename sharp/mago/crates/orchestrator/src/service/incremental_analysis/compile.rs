@@ -28,8 +28,7 @@ use mago_analyzer::effects::Effects;
 use mago_analyzer::effects::LibrarySummaries;
 use mago_analyzer::effects::groups::SolvedGroups;
 use mago_analyzer::effects::groups::SummaryName;
-use mago_analyzer::external::ExternalAnalysisSession;
-use mago_analyzer::external::Listing;
+use mago_analyzer::listing::Listing;
 use mago_codex::graph::strongly_connected_parts;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::module::ModuleKind;
@@ -166,22 +165,6 @@ type Lowering = (Result<LoweredUnit, IssueCollection>, Option<Translation>);
 /// A file a folder keeps or lowered, its compilation there, and what the next compile into the folder keeps of it.
 type Made<'files, Written> = (&'files Arc<File>, Compilation<Written>, Option<Record>);
 
-/// The errors that refuse each file of one set of lowerings, and each file's place among a compile's lowerings.
-type Taken<'lowering> = (&'lowering HashMap<FileId, IssueCollection>, &'lowering HashMap<FileId, usize>);
-
-/// The law check [`IncrementalAnalysisService::compile_ahead`] runs: none.
-type NoLawCheck =
-    fn(Vec<Arc<Translation>>, &Reach, &HashSet<FileId>) -> std::io::Result<HashMap<FileId, IssueCollection>>;
-
-/// What [`IncrementalAnalysisService::compile_ahead`] lowered, which the next compile takes.
-pub(super) struct Ahead {
-    lowerings: Vec<Lowering>,
-    errors: HashMap<FileId, IssueCollection>,
-    lowered: HashMap<FileId, usize>,
-    /// The fingerprint of each inline form the lowerings inlined from.
-    forms: HashMap<Vec<u8>, u64>,
-}
-
 /// What a compile holds of one folder it compiles into while it lowers.
 struct Target<'folder, Written> {
     folder: Folder<'folder, Written>,
@@ -193,8 +176,6 @@ struct Target<'folder, Written> {
     kept_refusals: HashMap<FileId, RefusedFile>,
     /// Each file lowered for the folder, by its place in the compile's lowerings.
     lowered: HashMap<FileId, usize>,
-    /// The inputs every file's key reads beside its own, as this compile computes the folder's keys against.
-    key_inputs: KeyInputs,
 }
 
 impl<'folder, Written> Target<'folder, Written> {
@@ -205,7 +186,6 @@ impl<'folder, Written> Target<'folder, Written> {
             kept: HashMap::default(),
             kept_refusals: HashMap::default(),
             lowered: HashMap::default(),
-            key_inputs: KeyInputs::default(),
         }
     }
 
@@ -343,8 +323,6 @@ pub struct CompiledFiles {
     /// builds the inputs of every file again.
     #[serde(with = "RecordedLibrary")]
     library: Library,
-    /// The inputs every file's key reads beside its own, as the compile that wrote these computed the keys against.
-    key_inputs: KeyInputs,
     /// The text of each file of `files` for the law checker, by its name, so the next compile gives the checker that of
     /// a file whose compiled code it keeps without analyzing the file again.
     translations: BTreeMap<Vec<u8>, StoredTranslation>,
@@ -686,8 +664,7 @@ impl<'de> Deserialize<'de> for StoredFile {
 }
 
 /// What the files' analysis read from other files, as [`IncrementalAnalysisService::reads`] gives it: the files whose
-/// bodies each file read, once for every PHP# file what the extensions read, and the own reads of each file a step
-/// asked for, which [`IncrementalAnalysisService::read_own`] builds.
+/// bodies each file read, and the own reads of each file a step asked for, which [`IncrementalAnalysisService::read_own`] builds.
 struct ProjectReads {
     /// The file and the signature hash of each declaration of a file the library's codex doesn't hold, by its symbol.
     declarations: HashMap<SymbolIdentifier, (FileId, u64)>,
@@ -695,52 +672,13 @@ struct ProjectReads {
     bodies: HashMap<FileId, HashSet<FileId>>,
     /// The own reads of each file a step asked for, each list in order.
     own: Mutex<HashMap<FileId, Reads>>,
-    /// Each declaration the extensions read, with its ancestors, and the file that declares it, which every PHP# file
-    /// reads but the declarations of its own.
-    shared_signatures: Vec<(Read, FileId)>,
-    /// Each set of names the extensions listed, which every PHP# file reads.
-    shared_listed: Vec<Read>,
 }
 
 impl ProjectReads {
-    /// The reads of `file`: its own, which [`IncrementalAnalysisService::read_own`] built, and for a PHP# file what the
-    /// extensions read, but a declaration of its own.
+    /// The reads of `file`, which [`IncrementalAnalysisService::read_own`] built.
     fn of(&self, file: &File) -> Reads {
-        let mut reads = self.own.lock().unwrap_or_else(PoisonError::into_inner)[&file.id].clone();
-        if Dialect::of(file).is_sharp() {
-            reads.signatures.extend(
-                self.shared_signatures.iter().filter(|(_, declarer)| *declarer != file.id).map(|(read, _)| *read),
-            );
-            reads.listed.extend(self.shared_listed.iter().copied());
-        }
-
-        reads
+        self.own.lock().unwrap_or_else(PoisonError::into_inner)[&file.id].clone()
     }
-
-    /// The fingerprint of what the extensions read, which every PHP# file's key reads.
-    #[allow(clippy::little_endian_bytes)]
-    fn shared(&self) -> u64 {
-        let mut bytes = Vec::new();
-        for (read, declarer) in &self.shared_signatures {
-            bytes.extend(read.name.as_bytes());
-            bytes.extend(read.fingerprint.to_le_bytes());
-            bytes.extend(declarer.as_u64().to_le_bytes());
-        }
-        for read in &self.shared_listed {
-            bytes.extend(read.name.as_bytes());
-            bytes.extend(read.fingerprint.to_le_bytes());
-        }
-
-        xxh3_64(&bytes)
-    }
-}
-
-/// The fingerprint of what every PHP# file's key reads beside its own reads, as a compile into a folder computed its
-/// keys against: what the extensions read. A compile computes the key of a file only when the analysis ran it again,
-/// this changed, or a library form or function type its record names changed.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-struct KeyInputs {
-    shared: u64,
 }
 
 /// The read of a set of names `listing` listed, fingerprinted by the answer its read got, never one taken now, after
@@ -1134,41 +1072,15 @@ impl IncrementalAnalysisService {
         reach
     }
 
-    /// The symbols the plugins that register a provider read in the last analysis, as `code_reads` gives them, in
-    /// byte order.
-    fn plugin_reads(&self) -> Vec<SymbolIdentifier> {
-        let mut reads: Vec<SymbolIdentifier> =
-            super::code_reads(&self.file_states, &self.pass_reads).symbols.keys().map(|read| read.symbol).collect();
-        reads.sort_unstable_by(|(class, member), (other_class, other_member)| {
-            (class.as_bytes(), member.as_bytes()).cmp(&(other_class.as_bytes(), other_member.as_bytes()))
-        });
-        reads.dedup();
-
-        reads
-    }
-
-    /// The bytes of [`Self::plugin_reads`], each name after its length, as the name of the [`ReachedFiles`] holds
-    /// them.
-    #[allow(clippy::little_endian_bytes)]
-    pub(super) fn plugin_reads_name(&self) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        for name in self.plugin_reads().iter().flat_map(|(class, member)| [class, member]) {
-            bytes.extend(u32::try_from(name.len()).unwrap_or(u32::MAX).to_le_bytes());
-            bytes.extend(name.as_bytes());
-        }
-
-        bytes
-    }
-
     /// The files the cascade walk reaches from each file of the analysis the service holds, whose declarations are
-    /// named `declarations`, and from the plugins' reads, as [`IncrementalAnalysisService::answered`] gives them: the
-    /// walk reads the declarations, the native references and the plugins' reads alone.
+    /// named `declarations`, as [`IncrementalAnalysisService::answered`] gives them: the walk reads the declarations
+    /// and the native references alone.
     fn cascade(&self, declarations: ObjectId) -> super::Held<ReachedFiles> {
         self.answered(
             declarations,
             self.reached_files.as_ref(),
             |store| store.reached_files,
-            self.plugin_reads_name(),
+            Vec::new(),
             || {
                 self.count(|work| work.cascade_walks += 1);
                 ReachedFiles::walked(self)
@@ -1486,8 +1398,7 @@ impl IncrementalAnalysisService {
     /// the record keeps it.
     ///
     /// `refusing` keeps, of the error-level issues the analysis reported, those that refuse their file: the ones no
-    /// `ignore` entry or baseline entry hides for `mago compile`, or none for the compile the extension hosts load the
-    /// project's classes from. A file whose errors refuse nothing lowers as far as its code allows, as `tsc` emits
+    /// `ignore` entry or baseline entry hides for `mago compile`. A file whose errors refuse nothing lowers as far as its code allows, as `tsc` emits
     /// despite type errors, and a file whose lowering fails on them is refused with them.
     ///
     /// The folder's `write` takes the bytes of each compiled file the folder accepts as soon as they are made, once the
@@ -1513,49 +1424,6 @@ impl IncrementalAnalysisService {
     where
         Written: Send,
     {
-        self.compile_checking(folder, stamp, Some(check), standard_library, refusing)
-    }
-
-    /// Lowers the files [`Self::set_lowering_files`] names into `folder` alone, as [`Self::compile`] lowers them into
-    /// the folder the extension hosts load from, checking no law and recording none. The next [`Self::compile`] takes
-    /// each of these lowerings in place of lowering its file again, where it would lower the file the same.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors [`Self::compile`] returns.
-    pub fn compile_ahead<Written>(
-        &mut self,
-        folder: Folder<'_, Written>,
-        stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
-        standard_library: &Library,
-    ) -> Result<Compiled<Written>, OrchestratorError>
-    where
-        Written: Send,
-    {
-        self.lowered_ahead = None;
-        let unchecked = None::<NoLawCheck>;
-        let none_refused = |_| IssueCollection::default();
-        self.compile_checking(folder, stamp, unchecked, standard_library, none_refused)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn compile_checking<Written>(
-        &mut self,
-        folder: Folder<'_, Written>,
-        stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
-        check: Option<
-            impl FnOnce(
-                Vec<Arc<Translation>>,
-                &Reach,
-                &HashSet<FileId>,
-            ) -> std::io::Result<HashMap<FileId, IssueCollection>>,
-        >,
-        standard_library: &Library,
-        refusing: impl FnOnce(IssueCollection) -> IssueCollection,
-    ) -> Result<Compiled<Written>, OrchestratorError>
-    where
-        Written: Send,
-    {
         if !self.initialized {
             return Err(OrchestratorError::General("analyze() must be called before compile()".to_string()));
         }
@@ -1565,13 +1433,8 @@ impl IncrementalAnalysisService {
         let (errors, unrefused) = self.errors(refusing);
         let errored: HashSet<FileId> = errors.keys().chain(unrefused.keys()).copied().collect();
         let mut first = Target::new(folder, errors);
-        let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let (library, rest): (Vec<_>, Vec<_>) = files.iter().partition(|file| file.is_standard_library);
-        let ahead = if check.is_some() { self.lowered_ahead.take() } else { None };
-        let (mut lowerings, ahead) = match ahead {
-            Some(Ahead { lowerings, errors, lowered, forms }) => (lowerings, Some((errors, lowered, forms))),
-            None => (Vec::new(), None),
-        };
+        let mut lowerings = Vec::new();
         let declarations = self.declarations_name();
         let reach = self.reach(declarations);
         let effects = self.effects_over(declarations);
@@ -1579,22 +1442,17 @@ impl IncrementalAnalysisService {
         // A library file inlines the forms whose body is one call of an engine function, which call no other form, so
         // no library file's lowering is needed to take them. Whether it keeps its compiled file reads their
         // fingerprints, and the files that keep theirs give the forms the others' lowering and keys read.
-        let engine_calls = self.engine_call_forms(&library, &first.errors, effects, session.as_ref())?;
+        let engine_calls = self.engine_call_forms(&library, &first.errors, effects)?;
         let engine_fingerprints = Fingerprints::of(&engine_calls, None);
         let engine_forms: InlineForms = engine_calls.into_iter().collect();
         self.keep(&mut first, &library, &reads, &engine_fingerprints, effects)?;
-        self.lower_into(&mut first, &library, &[], &engine_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
+        self.lower_into(&mut first, &library, &engine_forms, &reach, effects, &mut lowerings)?;
         let forms = first.library_forms(&library, &lowerings);
         let codex = self.library.as_deref();
         let fingerprints = Fingerprints::of(&forms, codex);
         let forms = self.inline_forms(forms);
         self.keep(&mut first, &rest, &reads, &fingerprints, effects)?;
-        let taken: Vec<Taken<'_>> = ahead
-            .iter()
-            .filter(|(.., forms)| *forms == fingerprints.own)
-            .map(|(errors, lowered, _)| (errors, lowered))
-            .collect();
-        self.lower_into(&mut first, &rest, &taken, &forms, &reach, effects, session.as_ref(), &mut lowerings)?;
+        self.lower_into(&mut first, &rest, &forms, &reach, effects, &mut lowerings)?;
         // The laws of a file are checked again when it or a file they reach was lowered again, with each file they reach
         // that kept its compiled file translated beside them. A file that kept the refusal of a law checked again is
         // lowered for that check, which may reach the laws of more files.
@@ -1621,40 +1479,26 @@ impl IncrementalAnalysisService {
             for file in &refusals_checked_again {
                 first.kept_refusals.remove(&file.id);
             }
-            self.lower_into(
-                &mut first,
-                &refusals_checked_again,
-                &[],
-                &forms,
-                &reach,
-                effects,
-                session.as_ref(),
-                &mut lowerings,
-            )?;
+            self.lower_into(&mut first, &refusals_checked_again, &forms, &reach, effects, &mut lowerings)?;
         };
         lowering.end();
 
-        let forms_ahead = check.is_none().then(|| fingerprints.own.clone());
         let mut translated = Translated::default();
-        let refused = match check {
-            Some(check) => self.check_laws(
-                check,
-                &first,
-                &files,
-                &library,
-                &rest,
-                &forms,
-                &reach,
-                session.as_ref(),
-                declarations,
-                &errored,
-                &lowered_again,
-                &rechecked,
-                &mut lowerings,
-                &mut translated,
-            )?,
-            None => HashMap::default(),
-        };
+        let refused = self.check_laws(
+            check,
+            &first,
+            &files,
+            &library,
+            &rest,
+            &forms,
+            &reach,
+            declarations,
+            &errored,
+            &lowered_again,
+            &rechecked,
+            &mut lowerings,
+            &mut translated,
+        )?;
 
         let inputs = Phase::start("inputs");
         let read_by_every_file: HashSet<FileId> =
@@ -1762,7 +1606,6 @@ impl IncrementalAnalysisService {
         stamps.extend(stamp_each(&stamp, read_paths)?);
         inputs.end();
         let write = Phase::start("write");
-        let made_ahead = forms_ahead.map(|forms| (first.errors.clone(), first.lowered.clone(), forms));
         let compiled = self.compiled(
             first,
             first_inputs,
@@ -1776,9 +1619,6 @@ impl IncrementalAnalysisService {
             &translated,
         )?;
         write.end();
-        if let Some((errors, lowered, forms)) = made_ahead {
-            self.lowered_ahead = Some(Ahead { lowerings, errors, lowered, forms });
-        }
 
         Ok(compiled)
     }
@@ -1799,7 +1639,6 @@ impl IncrementalAnalysisService {
         rest: &[&Arc<File>],
         forms: &InlineForms,
         reach: &Reach,
-        session: Option<&ExternalAnalysisSession>,
         declarations: ObjectId,
         errored: &HashSet<FileId>,
         lowered_again: &HashSet<FileId>,
@@ -1834,7 +1673,7 @@ impl IncrementalAnalysisService {
         let refusals = &first.errors;
         let effects = self.effects_over(declarations);
         let translation = Phase::start("translation");
-        let translated = self.checked_all(&translated_only, forms, refusals, effects, session, |checked, _, _| {
+        let translated = self.checked_all(&translated_only, forms, refusals, effects, |checked, _, _| {
             translate(checked, reach, &self.codebase)
         })?;
         translation.end();
@@ -1855,22 +1694,6 @@ impl IncrementalAnalysisService {
                 state.release_lowering_input();
             }
         }
-        // A file the last analysis kept no lowering input for is analyzed again against the codebase that analysis saw,
-        // so it sends the provider requests that analysis sent, and every read their answers rest on is one the
-        // analysis already holds.
-        debug_assert!(
-            session.is_none_or(|session| {
-                let lowering = session.take_reads();
-                let held = super::code_reads(&self.file_states, &self.pass_reads);
-                let held_issues = super::extension_reads(&self.file_states, &self.pass_reads);
-                lowering
-                    .files
-                    .values()
-                    .chain([&lowering.project_hooks])
-                    .all(|reads| held.includes(&reads.code) && held_issues.includes(&reads.issues))
-            }),
-            "lowering read the codebase where the analysis it follows did not"
-        );
         let mut translations: Vec<Arc<Translation>> = Vec::new();
         for file in library.iter().chain(rest) {
             if let Some(translation) = first.lowered.get(&file.id).and_then(|lowering| lowerings[*lowering].1.take()) {
@@ -1939,11 +1762,8 @@ impl IncrementalAnalysisService {
         forms: &Fingerprints<'_>,
         effects: &Effects,
     ) -> Result<(), OrchestratorError> {
-        let now = KeyInputs { shared: reads.shared() };
-        let last = target.folder.last.key_inputs;
         let changed = |file: &File, record: &CompiledFile| {
             self.analyzed_files.contains(&file.id)
-                || now.shared != last.shared
                 || record.inlined.iter().any(|read| form_read(forms, read.name) != *read)
                 || record.function_types.iter().any(|read| self.function_type_read(effects, read.name) != *read)
         };
@@ -1958,7 +1778,6 @@ impl IncrementalAnalysisService {
             .collect();
         self.read_own(reads, &asked);
         let keyed: HashSet<FileId> = asked.iter().map(|file| file.id).collect();
-        target.key_inputs = now;
         for file in files {
             let Target { folder, errors, kept, kept_refusals, .. } = &mut *target;
             let computes = keyed.contains(&file.id);
@@ -2027,7 +1846,6 @@ impl IncrementalAnalysisService {
                     && !errors.contains_key(&file.id)
                     && *source == file.source_hash()
                     && !self.analyzed_files.contains(&file.id)
-                    && reads.shared() == last.key_inputs.shared
             }
         };
 
@@ -2039,19 +1857,15 @@ impl IncrementalAnalysisService {
     }
 
     /// Lowers for `target` each of `files` its folder keeps no compiled file or refusal of, with `forms` to inline, as
-    /// [`Self::lower_all`] lowers it, into `lowerings`. A file one of `taken` lowered, which neither it nor `target`
-    /// refuses, takes that lowering instead, since a file's lowering rests only on its errors and the forms it inlines,
-    /// and `taken` holds only those that inline `target`'s.
+    /// [`Self::lower_all`] lowers it, into `lowerings`.
     #[allow(clippy::too_many_arguments)]
     fn lower_into<Written>(
         &self,
         target: &mut Target<'_, Written>,
         files: &[&Arc<File>],
-        taken: &[Taken<'_>],
         forms: &InlineForms,
         reach: &Reach,
         effects: &Effects,
-        session: Option<&ExternalAnalysisSession>,
         lowerings: &mut Vec<Lowering>,
     ) -> Result<(), OrchestratorError> {
         let mut stale = Vec::new();
@@ -2059,20 +1873,10 @@ impl IncrementalAnalysisService {
             .iter()
             .filter(|file| !target.kept.contains_key(&file.id) && !target.kept_refusals.contains_key(&file.id))
         {
-            let found = taken.iter().find_map(|(errors, lowered)| {
-                let refused = errors.contains_key(&file.id) || target.errors.contains_key(&file.id);
-
-                lowered.get(&file.id).filter(|_| !refused)
-            });
-            match found {
-                Some(lowering) => {
-                    target.lowered.insert(file.id, *lowering);
-                }
-                None => stale.push(*file),
-            }
+            stale.push(*file);
         }
         self.count(|work| work.lowered.extend(stale.iter().map(|file| file.id)));
-        let lowered = self.lower_all(&stale, forms, &target.errors, reach, effects, session)?;
+        let lowered = self.lower_all(&stale, forms, &target.errors, reach, effects)?;
         for (file, lowered) in stale.iter().zip(lowered) {
             target.lowered.insert(file.id, lowerings.len());
             lowerings.push(match lowered {
@@ -2124,24 +1928,9 @@ impl IncrementalAnalysisService {
             .map(|line| line.span.file_id)
             .chain(self.codebase.extern_namespaces.iter().map(|line| line.span.file_id))
             .collect();
-        // A file the scope leaves unlowered is read through its declarations too unless an error refuses it, as the
-        // compile of the whole workspace reads it, so a scoped compile writes the bytes the whole one writes.
-        let unlowered: Vec<Arc<File>> = self.lowering_files.as_ref().map_or_else(Vec::new, |scope| {
-            self.database
-                .files()
-                .filter(|file| {
-                    file.file_type == FileType::Host && Dialect::of(file).is_sharp() && !scope.contains(&file.id)
-                })
-                .collect()
-        });
         let read_by_declarations: HashMap<FileId, [u8; 16]> = files
             .iter()
             .filter(|file| inputs.accepted(target, file, lowerings))
-            .chain(
-                unlowered
-                    .iter()
-                    .filter(|file| !inputs.refused.contains_key(&file.id) && !target.errors.contains_key(&file.id)),
-            )
             .map(|file| (file.id, declarations_hash(&self.codebase, file, &stating_extern)))
             .filter(|(_, declarations_hash)| *declarations_hash != [0; 16])
             .collect();
@@ -2451,12 +2240,8 @@ impl IncrementalAnalysisService {
             })
             .collect();
         let every_file_ids = every_file.iter().map(|(id, _)| *id).collect();
-        let mut next = CompiledFiles {
-            every_file: every_file_ids,
-            library: standard_library.clone(),
-            key_inputs: target.key_inputs,
-            ..CompiledFiles::default()
-        };
+        let mut next =
+            CompiledFiles { every_file: every_file_ids, library: standard_library.clone(), ..CompiledFiles::default() };
         let mut compilations = Vec::with_capacity(made.len());
         for made in made {
             let (file, compilation, record) = made?;
@@ -2739,60 +2524,11 @@ impl IncrementalAnalysisService {
         }
 
         let mut bodies: HashMap<FileId, HashSet<FileId>> = HashMap::default();
-        // The methods whose return comes from their body are the ones the service declared returns for.
-        let from_body = self.declared_returns.keys().filter(|key| {
-            self.codebase
-                .function_likes
-                .get(key)
-                .is_some_and(|method| method.return_from_body.is_some() && method.return_type_metadata.is_some())
-        });
-        let from_body: HashSet<_> = from_body.copied().collect();
-        let read = self
-            .native_symbol_references
-            .member_reads_of(&from_body)
-            .map(|(reader, method)| (method, ReferenceOrigin::Symbol(reader)));
-        let referenced = from_body
-            .iter()
-            .flat_map(|method| self.native_symbol_references.referrers_of(method).map(move |origin| (*method, origin)));
-        for (method, origin) in referenced.chain(read) {
-            let Some((_, method_file, _)) = self.declared(&declarations, method) else {
-                continue;
-            };
-            if let Some(origin) = origin_file(self, &declarations, origin)
-                && origin != method_file
-            {
-                bodies.entry(origin).or_default().insert(method_file);
-            }
-        }
         for (file_id, callee_files) in effects.callee_files(&self.codebase) {
             bodies.entry(file_id).or_default().extend(callee_files);
         }
 
-        // Each PHP# file read what every file's hooks, issue filters and providers read, as `extension_reads` says, but
-        // a declaration of its own, which `ProjectReads::of` leaves out of the one list every file shares.
-        let extension_reads = super::extension_reads(&self.file_states, &self.pass_reads);
-        let mut shared_signatures: Vec<(Read, FileId)> = extension_reads
-            .symbols
-            .keys()
-            .flat_map(|read| {
-                // A member's signature is its own, apart from its class's.
-                let members = [empty_word(), read.symbol.1];
-                let count = if read.symbol.1.is_empty() { 1 } else { 2 };
-
-                self.with_ancestors(read.symbol.0)
-                    .into_iter()
-                    .flat_map(move |class| members.into_iter().take(count).map(move |member| (class, member)))
-            })
-            .filter_map(|symbol| self.declared(&declarations, symbol))
-            .map(|(target, target_file, hash)| (Read { name: target.0, fingerprint: hash }, target_file))
-            .collect();
-        let mut shared_listed: Vec<Read> = extension_reads.listings.iter().map(answered).collect();
-        shared_signatures.sort();
-        shared_signatures.dedup();
-        shared_listed.sort();
-        shared_listed.dedup();
-
-        ProjectReads { declarations, bodies, own: Mutex::default(), shared_signatures, shared_listed }
+        ProjectReads { declarations, bodies, own: Mutex::default() }
     }
 
     /// The file the codebase keeps for a declaration several files hold, as two polyfill files each declare one
@@ -3064,22 +2800,6 @@ impl IncrementalAnalysisService {
         ModuleFiles { recorded: self.modules(), folders, namespaces, built }
     }
 
-    /// `name` and, when it names a class-like, every class, interface and trait it inherits from, since an extension
-    /// that read a class-like read its inherited members too.
-    fn with_ancestors(&self, name: Word) -> Vec<Word> {
-        let Some(class_like) = self.codebase.get_class_like(name) else {
-            return vec![name];
-        };
-
-        let classes = std::iter::once(class_like.name).chain(class_like.all_parent_classes.iter().copied());
-        let traits = classes
-            .clone()
-            .filter_map(|class| self.codebase.get_class_like(class))
-            .flat_map(|class| class.used_traits.iter().copied());
-
-        classes.chain(class_like.all_parent_interfaces.iter().copied()).chain(traits).collect()
-    }
-
     /// The effects solve over every file's bodies, as the analysis ran it, which a PHP# function's type lists, spec
     /// section 29. The first ask after the analysis the service holds changed its name reads the solve the service's
     /// store holds for that name, or else solves it, reading each file's summaries the store holds the first time, and
@@ -3183,14 +2903,7 @@ impl IncrementalAnalysisService {
     ) -> Result<LibraryCodex, OrchestratorError> {
         let mut forms = self.lowered_library_forms(refusing)?;
         forms.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
-        let mut metadata = self.library_scan()?;
-        for (key, method) in metadata.function_likes.iter_mut() {
-            if method.return_from_body.is_some()
-                && let Some(analyzed) = self.codebase.function_likes.get(key)
-            {
-                method.return_type_metadata.clone_from(&analyzed.return_type_metadata);
-            }
-        }
+        let metadata = self.library_scan();
         let effect_summaries = {
             let store = self.queries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let objects = store.as_ref().map(|store| &store.objects);
@@ -3219,15 +2932,10 @@ impl IncrementalAnalysisService {
         let reach =
             Reach::reaching_files(&self.codebase, &self.native_symbol_references, |file_id| ids.contains(&file_id));
         let (errors, _) = self.errors(|issues| issues);
-        let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
-        let translations = self.checked_all(
-            &library,
-            &InlineForms::default(),
-            &errors,
-            self.effects(),
-            session.as_ref(),
-            |checked, _, _| translate(checked, &reach, &self.codebase),
-        )?;
+        let translations =
+            self.checked_all(&library, &InlineForms::default(), &errors, self.effects(), |checked, _, _| {
+                translate(checked, &reach, &self.codebase)
+            })?;
 
         Ok(translations.into_iter().filter_map(Result::ok).collect())
     }
@@ -3266,11 +2974,9 @@ impl IncrementalAnalysisService {
         library: &[&Arc<File>],
         errors: &HashMap<FileId, IssueCollection>,
         effects: &Effects,
-        session: Option<&ExternalAnalysisSession>,
     ) -> Result<Vec<(Vec<u8>, InlineForm)>, OrchestratorError> {
-        let forms = self.checked_all(library, &InlineForms::default(), errors, effects, session, |checked, _, _| {
-            inline_forms(checked)
-        })?;
+        let forms =
+            self.checked_all(library, &InlineForms::default(), errors, effects, |checked, _, _| inline_forms(checked))?;
 
         Ok(forms.into_iter().filter_map(Result::ok).flatten().filter(|(_, form)| form.is_engine_call()).collect())
     }
@@ -3289,10 +2995,8 @@ impl IncrementalAnalysisService {
         let files = self.sharp_files();
         let library: Vec<&Arc<File>> = files.iter().filter(|file| file.is_standard_library).collect();
         let (errors, _) = self.errors(refusing);
-        let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let reach = Reach::new(&self.codebase, &self.native_symbol_references);
-        let lowered =
-            self.lower_all(&library, &InlineForms::default(), &errors, &reach, self.effects(), session.as_ref())?;
+        let lowered = self.lower_all(&library, &InlineForms::default(), &errors, &reach, self.effects())?;
         // A library file whose lowering panicked gives no forms, so a defect of the compiler never leaves a caller
         // without them unseen: it fails the call with the internal compiler error.
         let panics: Vec<&str> = lowered
@@ -3313,7 +3017,7 @@ impl IncrementalAnalysisService {
     /// over it prints them. Read right after a restore, they are the issues of the saved project, those its extension
     /// hosts gave included.
     pub fn kept_issues(&mut self) -> IssueCollection {
-        let mut issues = self.issues_over(self.hosted.as_ref());
+        let mut issues = self.collect_all_issues();
         self.checked_laws.read();
         issues.extend(self.checked_laws.held.values().flat_map(|checked| checked.refusals.iter().cloned()));
 
@@ -3373,15 +3077,10 @@ impl IncrementalAnalysisService {
                 .collect();
             let reached_files: Vec<&Arc<File>> = files.iter().collect();
             let (errors, _) = self.errors(|issues| issues);
-            let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
-            let translations = self.checked_all(
-                &reached_files,
-                &InlineForms::default(),
-                &errors,
-                self.effects(),
-                session.as_ref(),
-                |checked, _, _| translate(checked, &reach, &self.codebase),
-            )?;
+            let translations =
+                self.checked_all(&reached_files, &InlineForms::default(), &errors, self.effects(), |checked, _, _| {
+                    translate(checked, &reach, &self.codebase)
+                })?;
             let errored: HashSet<FileId> = errors.keys().copied().collect();
             let translations: Vec<Arc<Translation>> = translations
                 .into_iter()
@@ -3425,14 +3124,12 @@ impl IncrementalAnalysisService {
         (law_files, reached)
     }
 
-    /// The PHP# files [`Self::compile`] lowers, the workspace's own, in file name order, or those of them
-    /// [`Self::set_lowering_files`] names.
+    /// The PHP# files [`Self::compile`] lowers, the workspace's own, in file name order.
     fn sharp_files(&self) -> Vec<Arc<File>> {
         let mut files: Vec<Arc<File>> = self
             .database
             .files()
             .filter(|file| file.file_type == FileType::Host && Dialect::of(file).is_sharp())
-            .filter(|file| self.lowering_files.as_ref().is_none_or(|lowering| lowering.contains(&file.id)))
             .collect();
         files.sort_unstable_by(|a, b| a.name.cmp(&b.name));
 
@@ -3461,12 +3158,9 @@ impl IncrementalAnalysisService {
         let files: Vec<&Arc<File>> = sharp.iter().filter(|file| selected(file)).collect();
         let (errors, _) = self.errors(|issues| issues);
         let effects = self.effects_over(self.declarations_name());
-        let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let forms = InlineForms::default();
 
-        self.checked_all(&files, &forms, &errors, effects, session.as_ref(), |checked, _, _| {
-            output(checked, &self.codebase)
-        })
+        self.checked_all(&files, &forms, &errors, effects, |checked, _, _| output(checked, &self.codebase))
     }
 
     /// The last analysis's errors, a package's PHP# file's that it reports none of among them, by file: those that
@@ -3512,15 +3206,9 @@ impl IncrementalAnalysisService {
         errors: &HashMap<FileId, IssueCollection>,
         reach: &Reach,
         effects: &Effects,
-        session: Option<&ExternalAnalysisSession>,
     ) -> Result<Vec<Lowered>, OrchestratorError> {
-        let lowered = self.checked_all(
-            files,
-            forms,
-            errors,
-            effects,
-            session,
-            |checked, namespace_classes, reaches_extension| {
+        let lowered =
+            self.checked_all(files, forms, errors, effects, |checked, namespace_classes, reaches_extension| {
                 let unit = lower(checked);
                 if !unit.refusals().is_empty() {
                     return Err(IssueCollection::from(unit.refusals().to_vec()));
@@ -3531,8 +3219,7 @@ impl IncrementalAnalysisService {
                     LoweredUnit { unit, forms, namespace_classes, reaches_extension },
                     translate(checked, reach, &self.codebase),
                 ))
-            },
-        )?;
+            })?;
 
         Ok(lowered.into_iter().map(Result::flatten).collect())
     }
@@ -3552,7 +3239,6 @@ impl IncrementalAnalysisService {
         forms: &InlineForms,
         errors: &HashMap<FileId, IssueCollection>,
         effects: &Effects,
-        session: Option<&ExternalAnalysisSession>,
         output: impl Fn(&CheckedProgram<'_>, Vec<Word>, bool) -> T + Sync,
     ) -> Result<Vec<Result<T, IssueCollection>>, OrchestratorError>
     where
@@ -3587,9 +3273,8 @@ impl IncrementalAnalysisService {
                         // This analysis of the one file records exactly what its code reaches, unlike the references
                         // the warm path keeps from a method it analyzed before.
                         let mut result = AnalysisResult::new(SymbolReferences::new());
-                        let artifacts = self
-                            .file_analyzer(&arena, file, &names, session)
-                            .analyze_with_artifacts(program, &mut result)?;
+                        let artifacts =
+                            self.file_analyzer(&arena, file, &names).analyze_with_artifacts(program, &mut result)?;
                         analyzed = (
                             artifacts.into_lowering_input(),
                             super::reaches_extension(&self.codebase, &result.symbol_references),
@@ -3661,13 +3346,8 @@ fn internal_compiler_error(file: &File, panic: &(dyn std::any::Any + Send)) -> I
 /// search it lists by.
 fn listing_name(listing: &Listing) -> Vec<u8> {
     match listing {
-        Listing::ClassLikes(kind) => format!("class-likes of kind {kind}").into_bytes(),
-        Listing::Functions => b"functions".to_vec(),
-        Listing::Constants => b"constants".to_vec(),
         Listing::DirectDescendants(class) => [b"direct descendants of ", class.as_bytes()].concat(),
         Listing::Descendants(class) => [b"descendants of ", class.as_bytes()].concat(),
-        Listing::Namespace(namespace) => [b"namespace ", namespace.as_bytes()].concat(),
-        Listing::Methods(search) => [b"methods ", search.as_bytes()].concat(),
         Listing::InitialValues => b"initial values".to_vec(),
         Listing::InteropNamesakes(mark, name) => [b"namesakes of ", mark.as_bytes(), b" ", name.as_bytes()].concat(),
     }
@@ -3772,7 +3452,7 @@ impl ModuleFiles {
 /// class through that reference. The warm cascade follows `Inherits` edges for the warm graph, which can lose the
 /// reference while a parent is deleted and re-added.
 ///
-/// It works out the set of each file of the analysis once, and the plugins' set, which [`ReachedFiles`] holds: the
+/// It works out the set of each file of the analysis once, which [`ReachedFiles`] holds: the
 /// declarations that reach each other form one strongly connected part, and each part's source files are its own
 /// declarations' and those of every part it reaches, which come before it.
 struct CascadeWalk<'service> {
@@ -4031,16 +3711,12 @@ impl<'service> CascadeWalk<'service> {
 }
 
 /// The source files whose signature edit can change each file's analyzed code, as the walk over the cascade edges of an
-/// analysis's native references gives them, and the plugins' set, which every file reads: what [`Dependencies`] reads.
+/// analysis's native references gives them: what [`Dependencies`] reads.
 ///
-/// The store keeps each set as one blob, in a tree that names each file's set by the file's name, and the plugins' set
-/// by [`Self::PLUGINS`], a name no file has, as the analysis's effect summaries tree names each file's summaries. Files
-/// with one set share its blob, and a compile reads the blobs of the files it asks for alone.
+/// The store keeps each set as one blob, in a tree that names each file's set by the file's name, as the analysis's
+/// effect summaries tree names each file's summaries. Files with one set share its blob, and a compile reads the blobs
+/// of the files it asks for alone.
 pub(super) struct ReachedFiles {
-    /// The files the walk reaches from each declaration a plugin that registers a provider read, in any callback, as
-    /// `code_reads` gives them. A read of a plugin with no provider decides only which issues are reported, never the
-    /// lowered code, so it names no input.
-    plugins: Arc<[FileId]>,
     sets: ReachedSets,
 }
 
@@ -4054,11 +3730,8 @@ enum ReachedSets {
 }
 
 impl ReachedFiles {
-    /// The name of the tree entry of the plugins' set, which no file's name is.
-    const PLUGINS: &'static [u8] = b"";
-
     /// The sets the walk over the cascade edges of the analysis `service` holds gives every file of its database, and
-    /// the plugins' set, each in file order.
+    /// each in file order.
     fn walked(service: &IncrementalAnalysisService) -> Self {
         let walk = CascadeWalk::new(service);
         let words = walk.sources.len().div_ceil(64);
@@ -4079,13 +3752,7 @@ impl ReachedFiles {
             walk.file_changes(file.id, &mut sources);
             sets.insert(word(file.name.as_ref()), set_of(sources));
         }
-        // A read names a class-like as the extension wrote it, which the codebase keys, spec section 24.
-        let mut plugins = vec![0; words];
-        for (class, member) in service.plugin_reads() {
-            walk.signature_changes((service.codebase.class_key(class), member), &mut plugins);
-        }
-
-        Self { plugins: set_of(plugins), sets: ReachedSets::Walked(sets) }
+        Self { sets: ReachedSets::Walked(sets) }
     }
 
     /// The set of the file named `name`, or none for a file the walk didn't take.
@@ -4118,12 +3785,9 @@ fn reached_set(objects: &Objects, id: ObjectId) -> Option<Arc<[FileId]>> {
 impl super::StoredAnswer for ReachedFiles {
     fn read(objects: &Objects, id: ObjectId) -> Option<Self> {
         let entries = objects.read_tree(id).ok()?;
-        let (_, plugins) = entries.get(Self::PLUGINS)?;
-        let plugins = reached_set(objects, plugins)?;
         tracing::debug!("Read the reached files stored for the analysis, {} entries.", entries.len());
 
         Some(Self {
-            plugins,
             sets: ReachedSets::Stored { objects: Objects::at(objects.folder()), entries, read: Mutex::default() },
         })
     }
@@ -4134,7 +3798,7 @@ impl super::StoredAnswer for ReachedFiles {
             ReachedSets::Walked(sets) => {
                 let named = sets.iter().map(|(name, set)| (name.as_bytes(), set));
                 let mut blobs: HashMap<*const [FileId], ObjectId> = HashMap::default();
-                for (name, set) in named.chain([(Self::PLUGINS, &self.plugins)]) {
+                for (name, set) in named {
                     let blob = match blobs.get(&Arc::as_ptr(set)) {
                         Some(blob) => *blob,
                         None => {
@@ -4201,19 +3865,12 @@ impl<'service> Dependencies<'service> {
     }
 
     /// The source files other than `file_id` whose signature edit can change `file_id`'s analyzed code: those that
-    /// declare what its code and its declarations reach, and what a plugin's reads reach. A set of names its analysis
-    /// or a plugin listed is no file's: its key holds the hash of the answer, so only an edit that changes the answer
+    /// declare what its code and its declarations reach. A set of names its analysis listed is no file's: its key holds the hash of the answer, so only an edit that changes the answer
     /// changes the file.
     fn reached_by(&self, file_id: FileId) -> HashSet<FileId> {
         let own = self.reached_from(file_id);
 
-        self.reached
-            .plugins
-            .iter()
-            .chain(own.iter().flat_map(|set| set.iter()))
-            .copied()
-            .filter(|source| *source != file_id)
-            .collect()
+        own.iter().flat_map(|set| set.iter()).copied().filter(|source| *source != file_id).collect()
     }
 
     /// The place of `file_id` in a set of [`Self::bodies`].
@@ -4251,14 +3908,9 @@ impl<'service> Dependencies<'service> {
                 part_of[*node] = part;
             }
         }
-        let mut plugins = Vec::new();
-        for file_id in Arc::clone(&self.reached.plugins).iter() {
-            let place = self.place(*file_id);
-            add_source(&mut plugins, place);
-        }
         let mut bodies: Vec<Vec<u64>> = Vec::with_capacity(parts.len());
         for (part, members) in parts.iter().enumerate() {
-            let mut sources = plugins.clone();
+            let mut sources = Vec::new();
             for node in members {
                 let file_id = nodes[*node];
                 let place = self.place(file_id);

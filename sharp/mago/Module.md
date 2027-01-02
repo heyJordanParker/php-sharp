@@ -9,6 +9,7 @@ PHP#'s command. It creates, checks, compiles, runs, tests and publishes a PHP# p
   - `cores` and `limit` of a task.
   - `opt-level` and `strip` of `[profile.dev]`, which `sharp build` reads, and of `[profile.release]`, which `sharp publish` reads.
 - .sharp/, the compiled project the runtime reads.
+- `Sharp.Analysis`: `Analyzer`, `AnalysisContext`, `TypeSymbol`, `ClassSymbol`, `MethodSymbol`, `Diagnostic`, `CodeFix` (`TextEdit`), which the classes of a project's `checks/` folder use.
 
 ## Depends on
 - The engine, libexec/sharp/php-http, which runs programs, tests and Composer.

@@ -598,6 +598,9 @@ enum Access {
 /// A class-like by its key, as [`CodebaseMetadata::class_likes`] holds it.
 type ClassLike<'codebase> = (&'codebase Word, &'codebase Shared<ClassLikeMetadata>);
 
+/// The base class of a project's checks.
+const CHECK_BASE: &[u8] = b"Sharp\\Analysis\\Analyzer";
+
 /// The class-likes the project's own files declare, in the order the codebase holds them, which the codebase's rows
 /// find without decoding a class-like of the standard library or a vendor. Only a class-like of the project gets a
 /// too-wide or unused-class error, and none of another package's extends or implements one of the project's, so a use
@@ -609,6 +612,10 @@ fn project_class_likes(codebase: &CodebaseMetadata) -> Vec<ClassLike<'_>> {
         .class_likes
         .iter()
         .filter(|(key, _)| rows.get(*key).is_some_and(|row| codebase.is_application_file(row.file_id)))
+        // A build finds each check by its base class and runs it, so no code names one.
+        .filter(|(_, class)| {
+            !class.all_parent_classes.iter().any(|parent| parent.as_bytes().eq_ignore_ascii_case(CHECK_BASE))
+        })
         .collect()
 }
 

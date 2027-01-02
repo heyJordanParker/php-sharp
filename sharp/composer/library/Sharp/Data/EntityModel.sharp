@@ -2,6 +2,8 @@ namespace Sharp.Data;
 
 import ReflectionClass;
 
+extern ReflectionClass uses none;
+
 internal final class EntityModel
 {
     private static Map<string, EntityModel> built = [:];

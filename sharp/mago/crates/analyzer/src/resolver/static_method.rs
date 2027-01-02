@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_word::Word;
 use mago_word::word;
 
@@ -46,11 +45,9 @@ use crate::resolver::extension::resolve_static_extension;
 use crate::resolver::method::MethodResolutionResult;
 use crate::resolver::method::ResolvedMethod;
 use crate::resolver::method::UndocumentedMethod;
-use crate::resolver::method::UnresolvedMethod;
 use crate::resolver::method::report_magic_call_without_call_method;
 use crate::resolver::method::report_non_existent_method;
 use crate::resolver::method::report_possibly_missing_magic_call;
-use crate::resolver::method::resolve_forwarded_call;
 use crate::resolver::selector::resolve_member_selector;
 use crate::resolver::static_property::resolve_called_static_property;
 use crate::statement::get_written_type_from_hint;
@@ -382,32 +379,13 @@ fn resolve_method_from_classname<'ctx, 'arena>(
         if let Some(fq_class_id) = first_class_id {
             if !could_method_ever_exist {
                 if magic_call_methods.is_empty() {
-                    let identifier = FunctionLikeIdentifier::Method(fq_class_id, method_name);
                     let has_incomplete_hierarchy = context
                         .codebase
                         .get_class_like(fq_class_id)
                         .or(current_class_metadata)
                         .is_some_and(ClassLikeMetadata::has_incomplete_hierarchy);
 
-                    if context.external_analysis_session.is_some()
-                        && context.plugin_registry.may_have_callable_signature_provider(&identifier)
-                        && let Some(class_metadata) = context.codebase.get_class_like(fq_class_id)
-                    {
-                        result.unresolved_methods.push(UnresolvedMethod {
-                            classname: class_metadata.original_name,
-                            method_name,
-                            target_span: class_span,
-                            selector_span: method_span,
-                            class_type: get_static_class_type(
-                                context,
-                                current_class_metadata,
-                                classname,
-                                fq_class_id,
-                                class_metadata,
-                            ),
-                        });
-                        result.encountered_mixed |= has_incomplete_hierarchy;
-                    } else if has_incomplete_hierarchy && !context.dialect.is_sharp() {
+                    if has_incomplete_hierarchy && !context.dialect.is_sharp() {
                         result.encountered_mixed = true;
                     } else {
                         result.has_invalid_target = true;
@@ -419,30 +397,15 @@ fn resolve_method_from_classname<'ctx, 'arena>(
                         report_non_existent_method(context, class_span, method_span, fq_class_id, method_name);
                     }
                 } else {
-                    let receiver_name =
-                        context.codebase.get_class_like(fq_class_id).map_or(fq_class_id, |m| m.original_name);
-
-                    if !resolve_forwarded_call(
-                        context,
-                        block_context,
-                        class_span,
-                        selector,
-                        receiver_name,
-                        method_name,
-                        &TObject::Named(TNamedObject::new(receiver_name)),
-                        access_span,
-                        result,
-                    ) {
-                        result.undocumented_methods.extend(magic_call_methods.into_iter().map(|magic_method| {
-                            UndocumentedMethod {
-                                classname: magic_method.classname,
-                                method_name,
-                                target_span: class_span,
-                                selector_span: method_span,
-                                magic_method,
-                            }
-                        }));
-                    }
+                    result.undocumented_methods.extend(magic_call_methods.into_iter().map(|magic_method| {
+                        UndocumentedMethod {
+                            classname: magic_method.classname,
+                            method_name,
+                            target_span: class_span,
+                            selector_span: method_span,
+                            magic_method,
+                        }
+                    }));
                 }
             } else {
                 result.has_invalid_target = true;

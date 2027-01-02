@@ -1,0 +1,31 @@
+namespace Sharp.Analysis;
+
+import Sharp.Analysis.Reporting.Level;
+import Sharp.Analysis.Reporting.TextEdit;
+import Sharp.Encoding.Json;
+import Sharp.Internal.Analysis as Build;
+
+public final class ChecksReport
+{
+    public static void write(List<Diagnostic> diagnostics)
+    {
+        Build.report(Json.encode(diagnostics.map(diagnostic => ChecksReport.row(diagnostic))));
+    }
+
+    private static Map<string, Any?> row(Diagnostic diagnostic)
+    {
+        const primary = diagnostic.issue.annotations[0];
+
+        return [
+            "level": diagnostic.level == Level.Error ? "error" : "warning",
+            "message": diagnostic.issue.message,
+            "file": primary.file ?? primary.span.file ?? "",
+            "start": primary.span.start,
+            "end": primary.span.end,
+            "fixes": diagnostic.fixes.map(fix => ["edits": fix.edits.map(edit => ChecksReport.edit(edit))]),
+        ];
+    }
+
+    private static Map<string, Any?> edit(TextEdit edit) =>
+        ["start": edit.span.start, "end": edit.span.end, "text": edit.newText];
+}

@@ -1,0 +1,30 @@
+namespace Sharp.Analysis;
+
+import Sharp.Internal.Analysis as Build;
+
+public struct ClassSymbol
+{
+    public ClassSymbol(
+        private int handle { get; },
+    ) {}
+
+    public string name() => Build.name(this.handle);
+
+    public Span span() => new Span(Build.start(this.handle), Build.end(this.handle), Build.file(this.handle));
+
+    public SourceLocation location() => new SourceLocation(Build.file(this.handle), this.span());
+
+    public bool hasAttribute(string name) => Build.hasAttribute(this.handle, name);
+
+    public List<MethodSymbol> methods()
+    {
+        List<MethodSymbol> found = [];
+        const count = Build.methods(this.handle);
+
+        for (let at = 0; at < count; at++) {
+            found.add(new MethodSymbol(Build.method(this.handle, at)));
+        }
+
+        return found;
+    }
+}

@@ -46,8 +46,7 @@ impl Project {
     /// Loads the stored analysis and brings the files that changed up to date.
     pub(crate) fn load(configuration: &Configuration, color_choice: ColorChoice) -> Result<Self, Error> {
         let orchestrator = whole_workspace(configuration, color_choice, false)?;
-        let (mut server, _) = restored_server(configuration, &orchestrator, None)?;
-        server.keep_restored_analysis();
+        let (mut server, _) = restored_server(configuration, &orchestrator)?;
         let issues = server.analyze_changed()?.issues;
 
         Ok(Self { server, issues })

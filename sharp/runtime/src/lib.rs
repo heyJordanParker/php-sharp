@@ -41,6 +41,7 @@ pub mod handlers;
 pub mod hash;
 pub mod heap;
 mod hook;
+pub mod host;
 pub mod html;
 pub mod iconv;
 pub mod icu;

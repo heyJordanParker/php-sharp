@@ -364,7 +364,7 @@ fn restored(
     )
     .recording_work()
     .with_autoloader(Some(Arc::clone(&autoloader)));
-    let restored = service.restore(objects, tree, b"key", None, &CanonicalFolders::default()).unwrap();
+    let restored = service.restore(objects, tree, b"key", &CanonicalFolders::default()).unwrap();
     assert!(restored, "the state restores");
 
     (service, autoloader.reads())

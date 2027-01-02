@@ -1,0 +1,26 @@
+namespace Sharp.Analysis;
+
+import Sharp.Internal.Analysis as Build;
+
+public final class AnalysisContext
+{
+    private List<Diagnostic> reported = [];
+
+    public List<ClassSymbol> classes()
+    {
+        List<ClassSymbol> found = [];
+
+        for (let at = 0; at < Build.classes(); at++) {
+            found.add(new ClassSymbol(at));
+        }
+
+        return found;
+    }
+
+    public void report(Diagnostic diagnostic)
+    {
+        this.reported = [...this.reported, diagnostic];
+    }
+
+    public List<Diagnostic> diagnostics() => this.reported;
+}

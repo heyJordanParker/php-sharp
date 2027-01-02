@@ -180,7 +180,6 @@ impl FormatCommand {
         }
 
         let mut orchestrator = create_orchestrator(&configuration, color_choice, true, false);
-        orchestrator.add_exclude_patterns(configuration.host_files.iter());
         if !self.path.is_empty() {
             orchestrator.set_source_paths(self.path.iter().map(|p| p.to_string_lossy().to_string()));
         }
@@ -323,8 +322,7 @@ impl FormatCommand {
     fn execute_staged(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
         let workspace = &configuration.source.workspace;
 
-        let mut orchestrator = create_orchestrator(&configuration, color_choice, true, false);
-        orchestrator.add_exclude_patterns(configuration.host_files.iter());
+        let orchestrator = create_orchestrator(&configuration, color_choice, true, false);
 
         let database = orchestrator.load_database(workspace, false, None, None)?;
 

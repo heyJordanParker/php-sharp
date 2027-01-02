@@ -1298,7 +1298,6 @@ pub(crate) fn analyze_class_like<'ctx, 'ast, 'arena>(
         class_like_metadata.name,
         mago_word::empty_word(),
     )));
-    context.prepare_class_initializers(class_like_metadata)?;
     // A backed struct's `parse` reads its value, and runs its constructor as any struct's does, so it records one too.
     if context.codebase.generates_parse(class_like_metadata.name) {
         record_parse(context, artifacts, class_like_metadata);

@@ -107,12 +107,9 @@ pub fn copied_install() -> CopiedInstall {
     CopiedInstall { _folder: folder, sharp, library }
 }
 
-/// Links the library's and the analysis SDK's compiled code that sit beside `built` to beside `copy`, where the engine
-/// of `copy` reads them.
+/// Links the library's compiled code that sits beside `built` to beside `copy`, where the engine of `copy` reads it.
 fn copy_code_beside(built: &Path, copy: &Path) {
-    for folder in ["library-code", "analysis-code"] {
-        std::os::unix::fs::symlink(built.with_file_name(folder), copy.with_file_name(folder)).unwrap();
-    }
+    std::os::unix::fs::symlink(built.with_file_name("library-code"), copy.with_file_name("library-code")).unwrap();
 }
 
 /// A copy of the `sharp` under test laid out as a release's archive lays it out: `bin/sharp`, the standard library in

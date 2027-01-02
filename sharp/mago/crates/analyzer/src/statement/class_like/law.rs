@@ -290,7 +290,6 @@ pub(crate) fn analyze_law_call<'ctx, 'arena>(
         identifier: FunctionLikeIdentifier::Method(class.name, law.name),
         metadata: law,
         inferred_return_type: None,
-        effective_signature: None,
         method_context: None,
         span: call.span(),
     };

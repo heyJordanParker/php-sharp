@@ -130,7 +130,6 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Statement<'arena> {
         ensure_sufficient_stack(|| {
             let last_statement_span = context.statement_span;
             context.statement_span = self.span();
-            artifacts.record_variable_definedness(Node::Statement(self), block_context);
 
             // Call plugin before_statement hooks
             if context.plugin_registry.has_statement_hooks() {

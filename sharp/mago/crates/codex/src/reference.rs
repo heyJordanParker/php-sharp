@@ -452,27 +452,23 @@ impl<T: Eq + Hash> TargetSet<T> for StableSet<T> {
 
 static NO_REFERENCES: LazyLock<SymbolReferences> = LazyLock::new(SymbolReferences::new);
 
-/// The references of an analysis as its native, external and late parts hold them, read as the one set they make: a
+/// The references of an analysis as its native and late parts hold them, read as the one set they make: a
 /// reference an earlier part already holds is visited and counted once.
 #[derive(Debug, Clone, Copy)]
 pub struct SymbolReferenceParts<'references> {
-    parts: [&'references SymbolReferences; 3],
+    parts: [&'references SymbolReferences; 2],
 }
 
 impl<'references> From<&'references SymbolReferences> for SymbolReferenceParts<'references> {
     fn from(native: &'references SymbolReferences) -> Self {
-        Self::new(native, &NO_REFERENCES, &NO_REFERENCES)
+        Self::new(native, &NO_REFERENCES)
     }
 }
 
 impl<'references> SymbolReferenceParts<'references> {
     #[must_use]
-    pub fn new(
-        native: &'references SymbolReferences,
-        external: &'references SymbolReferences,
-        late: &'references SymbolReferences,
-    ) -> Self {
-        Self { parts: [native, external, late] }
+    pub fn new(native: &'references SymbolReferences, late: &'references SymbolReferences) -> Self {
+        Self { parts: [native, late] }
     }
 
     /// The targets of `source` in `map` of each part before the `index`th.

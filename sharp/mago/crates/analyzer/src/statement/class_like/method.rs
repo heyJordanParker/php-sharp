@@ -57,7 +57,7 @@ use crate::error::AnalysisError;
 use crate::expression::call::static_method_call::analyze_static_method_call;
 use crate::expression::composite_string::TextMethodFault;
 use crate::expression::composite_string::text_method_fault;
-use crate::external::Listing;
+use crate::listing::Listing;
 use crate::plugin::hook::StaticCall;
 use crate::resolver::extension::collection_member_hiding;
 use crate::statement::attributes::AttributeTarget;

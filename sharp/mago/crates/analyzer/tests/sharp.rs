@@ -704,6 +704,19 @@ fn a_class_in_a_test_folder_needs_no_use() {
     );
 }
 
+/// A class of `checks/` that extends `Sharp.Analysis.Analyzer` is found by its base class and run by the build, so
+/// nothing in the project needs to use it, and it may stay public.
+#[test]
+fn a_check_needs_no_use() {
+    let analyzer = (
+        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Analysis/Analyzer.sharp",
+        "namespace Sharp.Analysis;\n\npublic abstract class Analyzer\n{\n    public abstract void analyze(int context);\n}\n",
+    );
+    let check = "namespace Checks;\n\nimport Sharp.Analysis.Analyzer;\n\npublic final class Hello : Analyzer\n{\n    public override void analyze(int context) { }\n}\n";
+
+    assert_eq!(unused_classes(&[analyzer, ("checks/Hello.sharp", check)]), Vec::<String>::new());
+}
+
 /// Spec sections 5 and 23: an `[Export]` method declares a global function plain PHP calls by its name, which the
 /// checker never sees, so a class whose only members are `[Export]` methods is used, as a class with a listener is. The
 /// same class without the mark is refused.
@@ -30243,11 +30256,10 @@ fn a_check_that_runs_code_of_the_app_is_refused() {
         "namespace Shop.Money;\n\npublic class Money\n{\n    public static int of(int price) => price;\n}\n",
     );
     let rule = (
-        "app/Checks/PriceRule.sharp",
+        "checks/PriceRule.sharp",
         "namespace App.Checks;\n\nimport App.Shop.Audience;\nimport App.Shop.Prices;\nimport Shop.Money.Money;\nimport Shop.Tax.Tax;\n\npublic class PriceRule : Prices\n{\n    public string named() => nameof(Prices.total) + nameof(Audience.Owner) + typeof(Prices).name();\n    public int rounded() => Prices.round(Tax.of(Money.of(1)));\n    public Prices made() => new Prices();\n    public Audience owner() => Audience.Owner;\n    public Any? listed() => typeof(Prices).fields();\n}\n",
     );
     let mut hosted = settings();
-    hosted.extension_host_files = vec![String::from("app/Checks/PriceRule.sharp")];
     hosted.project_packages = vec![String::from("packages/money/")];
 
     let refused: Vec<String> = messages_with(hosted, rule, &[prices, audience, tax, money])

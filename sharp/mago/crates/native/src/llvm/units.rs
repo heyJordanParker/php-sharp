@@ -61,6 +61,8 @@ struct Starting<'scope, 'env> {
     runtime: &'env Path,
     /// How far LLVM optimizes each unit.
     opt_level: u8,
+    /// Whether the units make a library a process loads, which the machine's target says.
+    library: bool,
     running: Vec<ScopedJoinHandle<'scope, Result<Written, String>>>,
     failed: Option<String>,
 }
@@ -71,16 +73,16 @@ unsafe extern "C" fn start(user: *mut c_void, index: usize, bytes: *const c_char
     // SAFETY: the split gives the bitcode's own bytes, as many as `length`.
     let bitcode = unsafe { std::slice::from_raw_parts(bytes.cast::<u8>(), length) }.to_vec();
     let thread = std::thread::Builder::new().name(format!("native-unit-{index}"));
-    let (runtime, opt_level) = (starting.runtime, starting.opt_level);
-    match thread.spawn_scoped(starting.scope, move || compile(&bitcode, runtime, opt_level)) {
+    let (runtime, opt_level, library) = (starting.runtime, starting.opt_level, starting.library);
+    match thread.spawn_scoped(starting.scope, move || compile(&bitcode, runtime, opt_level, library)) {
         Ok(handle) => starting.running.push(handle),
         Err(error) => starting.failed = Some(error.to_string()),
     }
 }
 
 /// Optimizes the unit, and writes its object.
-fn compile(bitcode: &[u8], runtime: &Path, opt_level: u8) -> Result<Written, String> {
-    let (_, machine) = machine_at(opt_level)?;
+fn compile(bitcode: &[u8], runtime: &Path, opt_level: u8, library: bool) -> Result<Written, String> {
+    let (_, machine) = machine_at(opt_level, library)?;
     let context = Context::create();
     let buffer = MemoryBuffer::create_from_memory_range(bitcode, "unit");
     let module = Module::parse_bitcode_from_buffer(&buffer, &context).map_err(|message| message.to_string())?;
@@ -110,11 +112,12 @@ pub(super) fn write(
     runtime: &Path,
     object: &Path,
     opt_level: u8,
+    library: bool,
 ) -> Result<(), String> {
     let cores = std::thread::available_parallelism().map_or(1, usize::from).min(64);
     let outside = CString::new(TABLE).map_err(|error| error.to_string())?;
     let mut written = std::thread::scope(|scope| -> Result<Vec<Written>, String> {
-        let mut starting = Starting { scope, runtime, opt_level, running: Vec::new(), failed: None };
+        let mut starting = Starting { scope, runtime, opt_level, library, running: Vec::new(), failed: None };
         // SAFETY: the module is whole and nothing else reads it while it splits.
         let units = unsafe {
             sharp_split(module.as_mut_ptr(), cores, LEAST, outside.as_ptr(), start, (&raw mut starting).cast())
@@ -134,7 +137,7 @@ pub(super) fn write(
             .collect()
     })?;
 
-    let (triple, machine) = machine()?;
+    let (triple, machine) = machine(library)?;
     let context = Context::create();
     let table = context.create_module("trace");
     table.set_triple(&triple);

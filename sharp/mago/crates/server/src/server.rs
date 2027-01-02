@@ -10,7 +10,6 @@ use mago_analyzer::analysis_result::AnalysisResult;
 use mago_analyzer::artifacts::AnalysisArtifacts;
 use mago_analyzer::artifacts::CallTarget;
 use mago_analyzer::effects::Effects;
-use mago_analyzer::plugin::PluginRegistry;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::reference::SymbolReferenceParts;
 use mago_codex::reference::SymbolReferences;
@@ -181,12 +180,6 @@ impl Server {
         self.service.codebase()
     }
 
-    /// Reads a restored analysis as it is when no file changed, as
-    /// [`IncrementalAnalysisService::keep_restored_analysis`] does.
-    pub fn keep_restored_analysis(&mut self) {
-        self.service.keep_restored_analysis();
-    }
-
     /// What each PHP# call of the file `file_id` runs, by the call's range in order, as the last analysis resolved it.
     pub fn call_targets(&self, file_id: FileId) -> impl Iterator<Item = ((u32, u32), &[CallTarget])> {
         self.service.call_targets(file_id)
@@ -258,9 +251,7 @@ impl Server {
     /// Take the analysis the tree `root` of `objects` holds, as [`Server::persist`] stored it under `key` in an earlier
     /// run, as the server's last, so [`Server::analyze_changed`] rechecks only what changed since. Returns whether it
     /// took it: it takes none when the tree holds no analysis the service restores, as
-    /// [`IncrementalAnalysisService::restore`] says, and the next pass analyzes the whole workspace. With `hosts`, the
-    /// key of the extension hosts, it also takes the analysis with those hosts the tree holds, for
-    /// [`Server::analyze_with_hosts`] to recheck from. Each vendor file is classified with `folders`, the run's real
+    /// [`IncrementalAnalysisService::restore`] says, and the next pass analyzes the whole workspace. Each vendor file is classified with `folders`, the run's real
     /// paths.
     ///
     /// # Errors
@@ -271,29 +262,9 @@ impl Server {
         objects: &Objects,
         root: ObjectId,
         key: &[u8],
-        hosts: Option<&[u8]>,
         folders: &CanonicalFolders,
     ) -> Result<bool, ServerError> {
-        Ok(self.service.restore(objects, root, key, hosts, folders)?)
-    }
-
-    /// Analyze with the extension hosts of `plugin_registry`, whose key is `hosts`, as their own analysis over the one
-    /// the last pass left, as [`IncrementalAnalysisService::analyze_with_hosts`] does, which keeps the last pass's
-    /// analysis for [`Server::persist`] to store beside the hosts'. Each vendor file is classified with `folders`, the
-    /// run's real paths.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ServerError`] if the underlying analysis fails. The failed
-    /// pass leaves no state behind: the next pass analyzes the whole workspace.
-    pub fn analyze_with_hosts(
-        &mut self,
-        plugin_registry: Arc<PluginRegistry>,
-        hosts: Vec<u8>,
-        folders: &CanonicalFolders,
-    ) -> Result<AnalysisResult, ServerError> {
-        self.service.update_database(self.database.read_only());
-        self.pass(|service| service.analyze_with_hosts(plugin_registry, hosts, folders))
+        Ok(self.service.restore(objects, root, key, folders)?)
     }
 
     /// Stores the last analysis's state in `objects` under `key`, for [`Server::restore`] in a later run, writing only
@@ -393,30 +364,7 @@ impl Server {
     where
         Written: Send,
     {
-        self.service.set_lowering_files(None);
-
         self.service.compile(folder, stamp, check, standard_library, refusing).map_err(ServerError::from)
-    }
-
-    /// Lower the files of `files` alone into `folder`, before [`Server::compile`], as
-    /// [`IncrementalAnalysisService::compile_ahead`] does.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors [`Server::compile`] returns.
-    pub fn compile_ahead<Written>(
-        &mut self,
-        files: HashSet<FileId>,
-        folder: Folder<'_, Written>,
-        stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
-        standard_library: &Library,
-    ) -> Result<Compiled<Written>, ServerError>
-    where
-        Written: Send,
-    {
-        self.service.set_lowering_files(Some(files));
-
-        self.service.compile_ahead(folder, stamp, standard_library).map_err(ServerError::from)
     }
 
     /// What `output` makes of each PHP# file of `selected`, checked, as
@@ -559,8 +507,6 @@ impl Server {
             .scope
             .as_ref()
             .map(|scope| self.database.files().filter(|file| scope(file)).map(|file| file.id).collect::<HashSet<_>>());
-        self.service.set_node_analysis_files(files.clone());
-
         let result = analyze(&mut self.service)
             .inspect_err(|_| self.service.reset())
             .map(|result| reported_in(result, files.as_ref()))

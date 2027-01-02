@@ -75,21 +75,17 @@ use mago_word::word;
 
 use crate::commands::args::reporting::ReportingArgs;
 use crate::commands::compile::Loaded;
-use crate::commands::compile::compile_for_hosts;
-use crate::commands::compile::compile_with_hosts;
-use crate::commands::compile::hosts_key;
+use crate::commands::compile::compile_project;
 use crate::commands::compile::is_package_file;
 use crate::commands::compile::keep_checked_analysis;
 use crate::commands::compile::restore_checked_analysis;
 use crate::commands::compile::restored_server;
 use crate::commands::compile::restored_unchanged;
-use crate::commands::fix::host_failure;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::outcome::KeptServer;
 use crate::commands::stdin_input;
 use crate::config::Configuration;
 use crate::error::Error;
-use crate::extensions::start_external_analyzer;
 use crate::utils::create_orchestrator;
 use crate::utils::git;
 
@@ -141,12 +137,11 @@ pub struct AnalyzeCommand {
     #[arg(long, default_value_t = false)]
     pub no_stubs: bool,
 
-    /// Keep the extension hosts' run in the `.sharp` folder, as `compile` does, which `build` sets.
+    /// Hands the database files of the run to the lint and the guard that follow, which `build` sets.
     #[arg(skip)]
-    pub keeps_hosts_run: bool,
+    pub carries_files: bool,
 
-    /// Hands the analysis to the command that follows, when no extension host is enabled, which `build` sets for a
-    /// native compile.
+    /// Hands the analysis to the command that follows, which `build` sets for a native compile.
     #[arg(skip)]
     pub keeps_server: bool,
 
@@ -246,30 +241,23 @@ impl AnalyzeCommand {
 
         let stdin_override =
             stdin_input::resolve_stdin_override(self.stdin_input, &self.path, &configuration.source.workspace)?;
-        match self.analyze(configuration.clone(), color_choice, stdin_override.clone(), None) {
-            // A check of named files, staged files or standard input goes on without a host that failed, as the
-            // compile of the whole project does.
-            Err(failure) if !self.reporting.fix => {
-                let Some(host) = host_failure(&failure) else {
-                    return Err(failure);
-                };
-                let mut without_hosts = configuration;
-                without_hosts.extension_hosts.clear();
-
-                self.analyze(without_hosts, color_choice, stdin_override, Some(host.issue()))
-            }
-            outcome => outcome,
-        }
+        self.analyze(configuration, color_choice, stdin_override)
     }
 
-    /// Analyzes once with the hosts `configuration` names, and reports `failed_host` beside what it finds.
+    /// Analyzes the project of `configuration` once.
     fn analyze(
         &self,
         configuration: Configuration,
         color_choice: ColorChoice,
         stdin_override: Option<(String, Vec<u8>)>,
-        failed_host: Option<Issue>,
     ) -> Result<CommandOutcome, Error> {
+        let mut configuration = configuration;
+        // A check names the app's classes with `typeof`, which is a use of each from outside its namespace.
+        #[cfg(feature = "native")]
+        if !configuration.cli_overrides.no_extensions && configuration.source.workspace.join("checks").is_dir() {
+            configuration.source.paths.push("checks".to_owned());
+        }
+        let configuration = configuration;
         let trace_enabled = tracing::enabled!(tracing::Level::TRACE);
         let command_start = trace_enabled.then(Instant::now);
 
@@ -301,51 +289,26 @@ impl AnalyzeCommand {
         let load_inputs_start = trace_enabled.then(Instant::now);
         let mut prelude_duration = None;
         let mut load_database_duration = None;
-        // A run over the whole project compiles it too, as an agent's save needs: into the `.sharp` folder and the
-        // hosts' folder, from one analysis and one lowering. With no host enabled, a run that reads the files as the
-        // compile reads them, without `--no-stubs`, reports that analysis. Otherwise the hosts start
-        // beside the compile, and the run reports that analysis as the hosts take it over. A run on named files, staged
-        // files or standard input compiles only the hosts' folder.
+        // A run over the whole project compiles it too, as an agent's save needs: into the `.sharp` folder, and a run that
+        // reads the files as the compile reads them, without `--no-stubs`, reports that analysis. A run on named files,
+        // staged files or standard input compiles nothing.
         let mut compile_summary = None;
-        let (external_analyzer, compiled, loaded) = if scope.is_some() || self.stdin_input {
-            let extension_hosts = compile_for_hosts(&configuration)?.0;
-            let external_analyzer = start_external_analyzer(
-                &extension_hosts,
-                configuration.php_version,
-                &[],
-                false,
-                &configuration.environment,
-            );
-            (external_analyzer, None, Loaded::Nothing)
+        let (compiled, loaded) = if scope.is_some() || self.stdin_input {
+            (None, Loaded::Nothing)
         } else {
             let analysis = !self.no_stubs;
-            let (external_analyzer, outcome, loaded) =
-                compile_with_hosts(&configuration, color_choice, analysis, self.keeps_hosts_run)?;
-            // A fix pass goes on without a host that failed, so the fix of what made it fail still runs.
-            if let Some(host) = outcome.failed_host().filter(|_| self.reporting.fix) {
-                return Err(Error::FailedExtensionHost(host.to_owned()));
-            }
-            // A host the engine refuses to load stops a fix pass, since no fix in the project changes that.
-            if let Some(host) = outcome.refused_host().filter(|_| self.reporting.fix) {
-                let host = host.to_owned();
-                outcome.print_refusal(&configuration.source.workspace, &configuration, color_choice)?;
-
-                return Err(Error::RefusedExtensionHost(host));
-            }
+            let (outcome, loaded) = compile_project(&configuration, color_choice, analysis)?;
             if outcome.refused() {
                 return outcome.print_refusal(&configuration.source.workspace, &configuration, color_choice);
             }
             compile_summary = Some(outcome.summary().to_owned());
-            (external_analyzer, Some(outcome.into_parts()), loaded)
+            (Some(outcome.into_parts()), loaded)
         };
 
         let load_inputs_duration;
         let service_run_start;
         let mut saved = None;
-        if let Some(external_analyzer) = external_analyzer {
-            orchestrator.set_external_analyzer_handle(external_analyzer);
-        }
-        // The run reports from the compile's analysis, or from the analysis with the hosts that followed it.
+        // The run reports from the compile's analysis.
         let (mut server, mut issues) = match loaded {
             Loaded::Analysis(server, issues) => {
                 load_inputs_duration = load_inputs_start.map(|s| s.elapsed());
@@ -360,7 +323,7 @@ impl AnalyzeCommand {
                 let load = Phase::start("load");
                 let mut server = match loaded {
                     Loaded::Unchanged(unchanged) => restored_unchanged(&configuration, &orchestrator, *unchanged)?,
-                    _ => restored_server(&configuration, &orchestrator, None)?.0,
+                    _ => restored_server(&configuration, &orchestrator)?.0,
                 };
                 load_inputs_duration = load_inputs_start.map(|s| s.elapsed());
                 load.end();
@@ -369,24 +332,18 @@ impl AnalyzeCommand {
                 (server, issues)
             }
             // A check of named files, staged files or standard input that reads the files as the compile reads them
-            // rechecks, from the analysis the last compile left with its hosts' part, only what its files change, and
+            // rechecks, from the analysis the last compile left, only what its files change, and
             // keeps nothing of it, so content that is not saved never reaches the stored analysis. It reports nothing in
             // a Composer package's files, which that analysis holds as the compile's own.
             Loaded::Nothing if (scope.is_some() || self.stdin_input) && !self.no_stubs => {
                 let load = Phase::start("load");
-                let hosts = configuration
-                    .extension_hosts
-                    .values()
-                    .any(|host| host.enabled)
-                    .then(|| hosts_key(&configuration).to_vec());
-                let (mut server, restored) = restored_server(&configuration, &orchestrator, hosts.as_deref())?;
+                let (mut server, restored) = restored_server(&configuration, &orchestrator)?;
                 if let Some((name, content)) = stdin_override {
                     // With no analysis a build kept, the errors of the saved project come from an analysis of it that
                     // proves no law, kept for each later check and brought up to date by each.
                     if !restored {
-                        restore_checked_analysis(&mut server, &configuration, hosts.as_deref())?;
-                        orchestrator.add_external_initialization_files(server.database_mut())?;
-                        analyze_again(&mut server, &orchestrator, hosts.clone())?;
+                        restore_checked_analysis(&mut server, &configuration)?;
+                        server.analyze_changed()?;
                         keep_checked_analysis(&server, &configuration)?;
                     }
                     saved = Some(SavedIssues::of(&mut server, &name));
@@ -408,11 +365,10 @@ impl AnalyzeCommand {
                         }
                     }
                 }
-                orchestrator.add_external_initialization_files(server.database_mut())?;
                 load_inputs_duration = load_inputs_start.map(|s| s.elapsed());
                 load.end();
                 service_run_start = trace_enabled.then(Instant::now);
-                let issues = analyze_again(&mut server, &orchestrator, hosts)?;
+                let issues = server.analyze_changed()?.issues;
                 let database = server.database();
                 let issues = issues
                     .into_iter()
@@ -442,9 +398,7 @@ impl AnalyzeCommand {
                     || {
                         let start = trace_enabled.then(Instant::now);
                         let database = match files {
-                            Some(mut database) => {
-                                orchestrator.add_external_initialization_files(&mut database).map(|()| database)
-                            }
+                            Some(database) => Ok(database),
                             None => orchestrator
                                 .load_database(&configuration.source.workspace, true, None, stdin_override)
                                 .map(Database::into_static),
@@ -505,7 +459,19 @@ impl AnalyzeCommand {
         // A test refused for what it reaches is found by walking every test, which also hashes each.
         let walked = walk_tests(server.codebase(), server.symbol_references());
         issues.extend(walked.refusals);
-        issues.extend(failed_host);
+        // The project's checks read the analysis of the whole app, so a run of some of its files runs none.
+        #[cfg(feature = "native")]
+        let mut checks_refused = false;
+        #[cfg(feature = "native")]
+        if scope.is_none() && !configuration.cli_overrides.no_extensions {
+            match crate::commands::checks::issues(&configuration, color_choice, &server)? {
+                Ok(reported) => issues.extend(reported),
+                Err(refusal) => {
+                    tracing::error!("{}", refusal.text());
+                    checks_refused = true;
+                }
+            }
+        }
         // The runner runs the tests that a PHP# file of the project's test folders declares.
         let mut tests = walked.tests;
         tests.retain(|test| {
@@ -543,6 +509,10 @@ impl AnalyzeCommand {
             tracing::error!("{error}");
             exit_code = ExitCode::FAILURE;
         }
+        #[cfg(feature = "native")]
+        if checks_refused {
+            exit_code = ExitCode::FAILURE;
+        }
         let mut outcome = CommandOutcome::with_changes(exit_code, database, changed_file_ids.iter().copied())?;
         outcome.summary = compile_summary.filter(|_| exit_code == ExitCode::SUCCESS);
         report.end();
@@ -552,17 +522,14 @@ impl AnalyzeCommand {
         }
 
         let drop_server_start = trace_enabled.then(Instant::now);
-        if self.keeps_hosts_run {
-            outcome.carries.files =
-                compiled.is_some().then(|| server.database().files().filter(|file| file.path.is_some()).collect());
-        }
         if self.hashes_tests && exit_code == ExitCode::SUCCESS {
             outcome.carries.tests = Some(tests);
         }
-        if self.keeps_server
-            && exit_code == ExitCode::SUCCESS
-            && !configuration.extension_hosts.values().any(|host| host.enabled)
-        {
+        if self.carries_files {
+            outcome.carries.files =
+                compiled.is_some().then(|| server.database().files().filter(|file| file.path.is_some()).collect());
+        }
+        if self.keeps_server && exit_code == ExitCode::SUCCESS {
             outcome.carries.server = Some(KeptServer(server));
         } else {
             server.leak();
@@ -645,25 +612,6 @@ impl SavedIssues {
             })
             .collect()
     }
-}
-
-/// Rechecks what changed since the analysis `server` holds, with the extension hosts whose key is `hosts` when the
-/// project enables any.
-fn analyze_again(
-    server: &mut Server,
-    orchestrator: &Orchestrator<'_>,
-    hosts: Option<Vec<u8>>,
-) -> Result<IssueCollection, Error> {
-    let result = match hosts {
-        Some(hosts) => server.analyze_with_hosts(
-            orchestrator.get_analyzer_plugin_registry(),
-            hosts,
-            &CanonicalFolders::default(),
-        )?,
-        None => server.analyze_changed()?,
-    };
-
-    Ok(result.issues)
 }
 
 fn lean_of(configuration: &Configuration) -> Result<Lean, Error> {

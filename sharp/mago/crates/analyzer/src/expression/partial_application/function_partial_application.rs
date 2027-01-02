@@ -111,7 +111,6 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for FunctionPartialApplication<'aren
                     identifier,
                     metadata,
                     inferred_return_type: None,
-                    effective_signature: None,
                     method_context: None,
                     span: self.function.span(),
                 };

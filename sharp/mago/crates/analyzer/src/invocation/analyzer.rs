@@ -360,14 +360,6 @@ pub fn analyze_invocation<'ctx, 'arena>(
         *metadata = stated;
     }
 
-    if context.external_analysis_session.is_some()
-        && !invocation.target.has_effective_signature()
-        && let Some(identifier) = invocation.target.get_function_like_identifier().copied()
-        && context.plugin_registry.may_have_callable_signature_provider(&identifier)
-    {
-        apply_callable_signature(context, artifacts, &identifier, invocation);
-    }
-
     if !context.settings.allow_side_effects_in_conditions
         && block_context.flags.inside_conditional()
         && !invocation.target.is_pure_or_mutation_free()
@@ -2195,29 +2187,6 @@ fn report_unwritable_type_arguments(
             .with_help("Write the type argument on the call."),
         );
     }
-}
-
-/// Installs a provider-supplied signature for an explicit callable identity.
-///
-pub(crate) fn apply_callable_signature<'ctx, 'arena>(
-    context: &Context<'ctx, 'arena>,
-    artifacts: &AnalysisArtifacts,
-    identifier: &FunctionLikeIdentifier,
-    invocation: &mut Invocation<'ctx, '_, 'arena>,
-) -> bool {
-    let Some(signature) = context.plugin_registry.get_function_like_callable_signature(
-        context.codebase,
-        context.source_file,
-        artifacts,
-        identifier,
-        invocation,
-        context.external_analysis_session,
-    ) else {
-        return false;
-    };
-
-    invocation.target.set_effective_signature(signature);
-    true
 }
 
 /// Instantiates first-class generic callables from the surrounding call's other arguments.

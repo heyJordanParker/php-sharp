@@ -483,7 +483,6 @@ fn analyze_attribute_constructor<'ctx, 'arena>(
             ),
             metadata: constructor,
             inferred_return_type: None,
-            effective_signature: None,
             method_context: Some(MethodTargetContext {
                 invocation_kind: MethodInvocationKind::Instance,
                 declaring_method_id: Some(declaring_constructor_id),

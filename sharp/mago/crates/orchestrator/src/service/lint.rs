@@ -9,7 +9,6 @@ use mago_allocator::LocalArena;
 use mago_database::ReadDatabase;
 use mago_database::file::File;
 use mago_linter::Linter;
-use mago_linter::external::ExternalLinter;
 use mago_linter::registry::RuleRegistry;
 use mago_linter::settings::Settings;
 use mago_names::resolver::NameResolver;
@@ -50,9 +49,6 @@ pub struct LintService {
 
     /// Whether to display progress bars during linting.
     use_progress_bars: bool,
-
-    /// Optional worker-backed custom linter rules.
-    external_linter: Option<Arc<ExternalLinter>>,
 }
 
 impl LintService {
@@ -75,14 +71,7 @@ impl LintService {
         parser_settings: ParserSettings,
         use_progress_bars: bool,
     ) -> Self {
-        Self { database, settings, parser_settings, use_progress_bars, external_linter: None }
-    }
-
-    /// Adds worker-backed custom rules to parallel full lint runs.
-    #[must_use]
-    pub fn with_external_linter(mut self, external_linter: Arc<ExternalLinter>) -> Self {
-        self.external_linter = Some(external_linter);
-        self
+        Self { database, settings, parser_settings, use_progress_bars }
     }
 
     /// Creates a `RuleRegistry` based on the current settings.
@@ -100,10 +89,6 @@ impl LintService {
         let registry = RuleRegistry::build(&self.settings, only, include_disabled);
         if let Some(only) = only
             && registry.is_empty()
-            && !self
-                .external_linter
-                .as_ref()
-                .is_some_and(|external| only.iter().any(|code| external.contains_rule(code)))
         {
             tracing::warn!("No rules found for the specified 'only' filter: {:?}", only);
         }
@@ -182,7 +167,6 @@ impl LintService {
             parser_settings: self.parser_settings,
             registry: Arc::new(self.create_registry(only, false)),
             mode,
-            external_linter: self.external_linter,
         };
 
         let pipeline = StatelessParallelPipeline::new(
@@ -240,11 +224,7 @@ impl LintService {
                 #[cfg(not(target_arch = "wasm32"))]
                 let lint_start = trace_enabled.then(Instant::now);
                 let linter = Linter::from_registry(arena, context.registry, context.php_version);
-                if let Some(external_linter) = context.external_linter.as_deref() {
-                    issues.extend(linter.lint_with_external(&file, program, &resolved_names, external_linter)?);
-                } else {
-                    issues.extend(linter.lint(&file, program, &resolved_names));
-                }
+                issues.extend(linter.lint(&file, program, &resolved_names));
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(start) = lint_start {
                     telemetry_for_closure.lint_ns.fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
@@ -280,8 +260,6 @@ struct LintContext {
     pub registry: Arc<RuleRegistry>,
     /// The operational mode, determining which checks to run.
     pub mode: LintMode,
-    /// Worker-backed custom rules, when configured by the host.
-    pub external_linter: Option<Arc<ExternalLinter>>,
 }
 
 /// The "reduce" step for the linting pipeline.

@@ -18,7 +18,6 @@ use std::time::Instant;
 use clap::ColorChoice;
 use notify::EventKind;
 use notify::RecursiveMode;
-use notify::event::ModifyKind;
 
 use mago_database::clock::Clock;
 use mago_database::clock::SystemClock;
@@ -44,7 +43,6 @@ use crate::commands::packages;
 use crate::config::Configuration;
 use crate::config::standard_library_folder;
 use crate::error::Error;
-use crate::extensions::is_code_file;
 use crate::utils::temp_file_in;
 
 mod compared;
@@ -89,8 +87,6 @@ pub(crate) struct Changes {
     copies: Vec<PathBuf>,
     sources: WorkspaceMatcher,
     read: BTreeSet<PathBuf>,
-    hosts_read: BTreeSet<PathBuf>,
-    hosts_code: Vec<PathBuf>,
     outside: BTreeSet<PathBuf>,
     /// Each path of the last save, with its status before the build of it started.
     saved: BTreeMap<PathBuf, Option<Status>>,
@@ -173,8 +169,6 @@ impl Changes {
             read: settings.iter().map(|(path, _)| path.clone()).collect(),
             neighbors,
             copies,
-            hosts_read: BTreeSet::new(),
-            hosts_code: Vec::new(),
             outside: BTreeSet::new(),
             saved: BTreeMap::new(),
             started: None,
@@ -207,9 +201,7 @@ impl Changes {
         let Some(last) = read_by_the_last_build(&self.configuration, &self.root) else {
             return;
         };
-        self.hosts_read = last.hosts.iter().map(|path| real(path)).collect();
-        self.hosts_code = last.hosts_code.iter().map(|path| real(path)).collect();
-        self.read = last.build.iter().map(|path| real(path)).chain(self.hosts_read.iter().cloned()).collect();
+        self.read = last.build.iter().map(|path| real(path)).collect();
         self.read.extend(self.settings.iter().map(|(path, _)| path.clone()));
         self.compare_from(last);
 
@@ -384,11 +376,9 @@ impl Changes {
         if event.need_rescan() {
             return Some(event.paths.first().cloned().unwrap_or_else(|| self.root.clone()));
         }
-        let entries = match event.kind {
-            EventKind::Access(_) => return None,
-            EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)) => true,
-            _ => false,
-        };
+        if matches!(event.kind, EventKind::Access(_)) {
+            return None;
+        }
         let compiled = self.root.join(unit::COMPILED_FOLDER);
         let folders = CanonicalFolders::default();
 
@@ -406,13 +396,16 @@ impl Changes {
                                     && (is_code_file(inside) || inside.ends_with("sharp.toml"))
                             })
                         })
-                        || self.hosts_code.iter().any(|code| path.starts_with(code) && is_code_file(path))
-                        || (entries && path.parent().is_some_and(|folder| self.hosts_read.contains(folder)))
                         || self.sources.classify(path, &folders).is_some())
                     && !self.saved.get(*path).is_some_and(|kept| brings_nothing(*kept, status_of(path), self.started))
             })
             .cloned()
     }
+}
+
+/// Whether `path` names a PHP or PHP# file.
+fn is_code_file(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == "php" || extension == "sharp")
 }
 
 /// The modification time of a file made now in the compiled folder of `root`, which tells the files written before

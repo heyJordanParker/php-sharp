@@ -387,10 +387,6 @@ pub struct Settings {
     /// excludes and its test folders, is read for the uses it holds alone, spec section 5. Defaults to `false`.
     pub plain_uses: bool,
 
-    /// The files of the project's extension hosts, each its file and every file of its code folder, by its path under
-    /// the workspace: the files that may import `Sharp.Analysis`, which only a host loads.
-    pub extension_host_files: Vec<String>,
-
     /// The folder of each package of the project that sits in the project's own folder, from the workspace and ending in
     /// `/`, whose classes a check may run.
     pub project_packages: Vec<String>,
@@ -436,7 +432,6 @@ impl Settings {
             diff: false,
             library_package: false,
             plain_uses: false,
-            extension_host_files: Vec::new(),
             project_packages: Vec::new(),
             trust_existence_checks: true,
             class_initializers: Vec::new(),

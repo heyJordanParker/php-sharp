@@ -387,7 +387,6 @@ final class AnalyzerCodeModuleGenerator
         'async-escapes-finally',
         'async-shared-state',
         'project-shape',
-        'failed-extension-host',
         'invalid-law',
         'interface-law-implementer',
         'unmodeled-construct',

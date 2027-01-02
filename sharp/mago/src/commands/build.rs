@@ -131,7 +131,7 @@ impl BuildCommand {
             path: path.clone(),
             staged: self.staged,
             stdin_input,
-            keeps_hosts_run: true,
+            carries_files: true,
             hashes_tests: self.hashes_tests,
             keeps_server: self.keeps_server || writes,
             reporting: reporting.clone(),
@@ -151,7 +151,6 @@ impl BuildCommand {
             staged: self.staged,
             stdin_input,
             reporting: reporting.clone(),
-            hosts_compiled: whole_project,
             files: files.clone(),
             ..LintCommand::default()
         };

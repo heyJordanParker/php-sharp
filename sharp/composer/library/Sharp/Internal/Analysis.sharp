@@ -1,0 +1,58 @@
+namespace Sharp.Internal;
+
+import Sharp.Interop.Import;
+
+/// What the build gives a check, which the build answers as the check runs: the app's classes and methods by number.
+public static class Analysis
+{
+    [Import("sharp_analysis_classes")]
+    public static int classes();
+
+    [Import("sharp_analysis_methods")]
+    public static int methods(int owner);
+
+    [Import("sharp_analysis_method")]
+    public static int method(int owner, int at);
+
+    [Import("sharp_analysis_name")]
+    public static string name(int handle);
+
+    [Import("sharp_analysis_file")]
+    public static string file(int handle);
+
+    [Import("sharp_analysis_start")]
+    public static int start(int handle);
+
+    [Import("sharp_analysis_end")]
+    public static int end(int handle);
+
+    [Import("sharp_analysis_has_attribute")]
+    public static bool hasAttribute(int handle, string name);
+
+    [Import("sharp_analysis_return_type")]
+    public static int returnType(int handle);
+
+    [Import("sharp_analysis_parameters")]
+    public static int parameters(int handle);
+
+    [Import("sharp_analysis_parameter_type")]
+    public static int parameterType(int handle, int at);
+
+    [Import("sharp_analysis_type_kind")]
+    public static int typeKind(int handle);
+
+    [Import("sharp_analysis_type_text")]
+    public static string typeText(int handle);
+
+    [Import("sharp_analysis_type_count")]
+    public static int typeCount(int handle);
+
+    [Import("sharp_analysis_type_at")]
+    public static int typeAt(int handle, int at);
+
+    [Import("sharp_analysis_type_returns")]
+    public static int typeReturns(int handle);
+
+    [Import("sharp_analysis_report")]
+    public static int report(string text);
+}

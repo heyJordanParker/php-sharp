@@ -462,7 +462,6 @@ pub(crate) fn fetch_function_like_provider_return_type<'ctx, 'arena>(
         artifacts,
         identifier,
         invocation,
-        context.external_analysis_session,
     ) {
         for reported_issue in result.issues {
             context.collector.report_with_code(reported_issue.code, reported_issue.issue);

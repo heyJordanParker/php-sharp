@@ -39,8 +39,6 @@ use mago_orchestrator::service::lint::LintMode;
 use mago_reporting::Level;
 
 use crate::commands::args::reporting::ReportingArgs;
-use crate::commands::compile::compile_for_hosts;
-use crate::commands::compile::hosts_of_current_compile;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::outcome::database_of_files;
 use crate::commands::stdin_input;
@@ -48,7 +46,6 @@ use crate::config::Configuration;
 use crate::consts::MARKUP_EXTENSION;
 use crate::consts::SHARP_EXTENSION;
 use crate::error::Error;
-use crate::extensions::initialize_external_linter;
 use crate::utils::create_orchestrator;
 use crate::utils::git;
 use crate::utils::skip_sharp_files;
@@ -189,10 +186,6 @@ pub struct LintCommand {
     #[clap(flatten)]
     pub reporting: ReportingArgs,
 
-    /// The run's own compile of the extension hosts' folder is current, which `build` sets after its analysis.
-    #[arg(skip)]
-    pub hosts_compiled: bool,
-
     /// The files of the project the analysis of this `build` read, which the run lints in place of walking the project
     /// again.
     #[arg(skip)]
@@ -237,7 +230,6 @@ impl LintCommand {
         let orchestrator_init_start = trace_enabled.then(Instant::now);
 
         let mut orchestrator = create_orchestrator(&configuration, color_choice, true, false);
-        orchestrator.add_exclude_patterns(configuration.host_files.iter());
         skip_sharp_files(&mut orchestrator);
 
         let stdin_override =
@@ -266,46 +258,13 @@ impl LintCommand {
         let orchestrator_init_duration = orchestrator_init_start.map(|s| s.elapsed());
 
         let load_database_start = trace_enabled.then(Instant::now);
-        let extension_hosts = if self.hosts_compiled {
-            hosts_of_current_compile(&configuration)?
-        } else {
-            compile_for_hosts(&configuration)?.0
-        };
-        let extension_hosts = &extension_hosts;
-        let extension_host_enabled = extension_hosts.values().any(|host| host.enabled);
-        let php_version = configuration.php_version;
-        let environment = &configuration.environment;
-        let (mut database, external_linter) = std::thread::scope(|scope| -> Result<_, Error> {
-            let external_linter = extension_host_enabled.then(|| {
-                scope.spawn(move || {
-                    initialize_external_linter(extension_hosts, php_version, environment)
-                        .map_err(mago_orchestrator::OrchestratorError::from)
-                })
-            });
-
-            let database = match self.files.as_deref() {
-                Some(files) => database_of_files(&orchestrator, &configuration.source.workspace, false, files),
-                None => orchestrator.load_database(&configuration.source.workspace, false, None, stdin_override),
-            };
-            let external_linter = external_linter
-                .map(|handle| {
-                    handle.join().map_err(|_| {
-                        mago_orchestrator::OrchestratorError::General(
-                            "External linter initialization thread panicked".to_string(),
-                        )
-                    })?
-                })
-                .transpose()?
-                .flatten();
-
-            Ok((database?, external_linter))
-        })?;
+        let mut database = match self.files.as_deref() {
+            Some(files) => database_of_files(&orchestrator, &configuration.source.workspace, false, files),
+            None => orchestrator.load_database(&configuration.source.workspace, false, None, stdin_override),
+        }?;
         let load_database_duration = load_database_start.map(|s| s.elapsed());
 
-        let mut service = orchestrator.get_lint_service(database.read_only());
-        if let Some(external_linter) = external_linter {
-            service = service.with_external_linter(Arc::new(external_linter));
-        }
+        let service = orchestrator.get_lint_service(database.read_only());
 
         if let Some(explain_code) = self.explain {
             let registry = service.create_registry(

@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (($# != 1)); then
+  echo "usage: .github/actions/archive/checks <sharp>" >&2
+  exit 2
+fi
+sharp=$1
+
+status=0
+output="$("$sharp" --no-version-check build 2>&1)" || status=$?
+if ((status != 0)); then
+  echo "$output"
+  echo "::error::sharp build with a check in checks/ exited $status, and must exit 0."
+  exit 1
+fi
+
+printf 'namespace Served;\n\npublic class Forbidden {}\n' > app/Forbidden.sharp
+status=0
+output="$("$sharp" --no-version-check build 2>&1)" || status=$?
+rm app/Forbidden.sharp
+echo "$output"
+if ((status != 1)) || [[ $output != *"error[check]"*"The project forbids the class Forbidden."* ]]; then
+  echo "::error::sharp build of a class the project's check forbids exited $status, not 1 with the check's error."
+  exit 1
+fi
