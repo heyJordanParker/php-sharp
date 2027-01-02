@@ -1903,6 +1903,581 @@ if $projects; then
   ready_unit "$unit"
 fi
 
+# A server's address that passes through a method of the app is one sharp run can't trace to its variable, so it names the
+# missing setting and starts the app: the project sharp new console writes, with such an address for its database.
+check_untraced_address() {
+  local scratch="$TMPDIR/untraced-address" hello install output
+  rm -rf "$scratch"
+  mkdir -p "$scratch"
+  hello="$scratch/hello"
+  install=$(lay_out_install "$scratch/install")
+  if ! (cd "$scratch" && "$install/bin/sharp" --no-version-check --colors never new console hello); then
+    failed+=("sharp new console hello")
+    return
+  fi
+  printf '%s\n' 'namespace App;' '' 'import Sharp.System.Environment;' '' 'public class Paths' '{' \
+    '    public static string database(Environment environment) => environment.require<string>("DATABASE_PATH");' '}' \
+    > "$hello/app/Paths.sharp"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.Data.SystemSqliteDatabase;' \
+    'import Sharp.System.Environment;' '' 'module' '{' \
+    '    singleton Database(Environment environment) = new SystemSqliteDatabase(Paths.database(environment));' '}' \
+    > "$hello/app/Module.sharp"
+  output="$(cd "$hello" && env -u DATABASE_PATH -u SHARP_ENV "$install/bin/sharp" --no-version-check --colors never run 2>&1)"
+  if [[ $output != *"note: DATABASE_PATH has no value. app/Paths.sharp:7 requires it. Write it in .env."* ||
+    $output != *"Hello from hello."* ]]; then
+    printf '%s\n' "$output" >&2
+    failed+=("sharp run names a setting whose server it can't trace, and starts the app")
+  fi
+}
+
+# `sharp run` of a project that reads a database's address nobody gave: it installs PostgreSQL and the extension the
+# migration creates from conda-forge, has the folder's session start it, sets the address and the password, applies the
+# migration, and runs the app as its own user, whom row security holds, and as no superuser where the code names no
+# user. The next run applies nothing, and an address in the shell wins, whose sharp_owner the driver refuses elsewhere.
+check_supplied_database() {
+  local scratch="$TMPDIR/supplied-database" uri rows shop install sharp first second given marked
+  rm -rf "$scratch"
+  mkdir -p "$scratch"
+  shop="$scratch/shop"
+  install=$(lay_out_install "$scratch/install")
+  sharp=("$install/bin/sharp" --no-version-check --colors never)
+  if ! (cd "$scratch" && "${sharp[@]}" new console shop); then
+    failed+=("sharp new console shop")
+    return
+  fi
+  rm -r "$shop/tests"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.Data.Migrations;' 'import Sharp.Data.Seeding;' \
+    'import Sharp.Data.SystemPostgresDatabase;' 'import Sharp.System.Environment;' \
+    'import Sharp.System.SystemEnvironment;' '' 'module' '{' '    singleton Environment = SystemEnvironment;' \
+    '    singleton Database(Environment environment) = new SystemPostgresDatabase(' \
+    '        environment.require<string>("DATABASE_URL"),' '        "app",' \
+    '        environment.require<string>("DATABASE_PASSWORD"),' '    );' \
+    '    singleton SystemPostgresDatabase(Environment environment) =' \
+    '        new SystemPostgresDatabase(environment.require<string>("DATABASE_URL"));' \
+    '    transient Migrations = Migrations;' '    transient Seeding = FirstRows;' '}' > "$shop/app/Module.sharp"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.Data.Seeding;' '' \
+    'public class FirstRows : Seeding' '{' '    public FirstRows(private Database database) {}' '' \
+    '    public override async void run()' '    {' \
+    "        await this.database.execute(\"INSERT INTO notes SELECT 'mine' WHERE NOT EXISTS (SELECT FROM notes WHERE shop = 'mine')\");" \
+    '    }' '}' > "$shop/app/FirstRows.sharp"
+  mkdir "$shop/app/Migrations"
+  { printf '%s\n' 'namespace App.Migrations;' '' 'import Sharp.Data.Migration;' 'import Sharp.Data.MigrationBuilder;' '' \
+      'public class M20261201000000_Orders : Migration' '{' \
+      '    public override string id => "M20261201000000_Orders";' '' \
+      '    public override void up(MigrationBuilder schema)' '    {'
+    printf '        schema.sql("%s");\n' 'CREATE EXTENSION IF NOT EXISTS vector' 'CREATE ROLE app' \
+      'CREATE TABLE orders (shop text, place vector(2))' "INSERT INTO orders (shop) VALUES ('mine'), ('theirs')" \
+      'GRANT SELECT ON orders TO app' 'ALTER TABLE orders ENABLE ROW LEVEL SECURITY' \
+      "CREATE POLICY own ON orders TO app USING (shop = 'mine')" 'CREATE TABLE notes (shop text)' \
+      "INSERT INTO notes VALUES ('theirs')" 'ALTER TABLE notes FORCE ROW LEVEL SECURITY' \
+      'ALTER TABLE notes ENABLE ROW LEVEL SECURITY' "CREATE POLICY own ON notes USING (shop = 'mine')"
+    printf '%s\n' '    }' '' '    public override void down(MigrationBuilder schema)' '    {' \
+      '        schema.dropTable("orders");' '    }' '}'; } > "$shop/app/Migrations/M20261201000000_Orders.sharp"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.Data.SystemPostgresDatabase;' \
+    'import Sharp.IO.Console;' 'import Sharp.System.Environment;' '' \
+    'public class Commands' '{' '    public Commands(' '        private Database database,' \
+    '        private SystemPostgresDatabase own,' \
+    '        private Console console,' '        private Environment environment,' '    ) {}' '' '    public async void main()' '    {' \
+    "        this.console.writeLine(\`\${this.environment.variable<int>(\"WORKERS\") ?? 1}\`);" \
+    "        const seen = await this.database.scalar(\"select string_agg(shop, ' ') || ' as ' || current_user from orders\");" \
+    '        if (seen is string) {' '            this.console.writeLine(seen);' '        }' \
+    "        const noted = await this.own.scalar(\"select string_agg(shop, ' ') || ' as ' || current_user from notes\");" \
+    '        if (noted is string) {' '            this.console.writeLine(noted);' '        }' '    }' '}' \
+    > "$shop/app/Commands.sharp"
+  first="$(cd "$shop" && env -u DATABASE_URL -u DATABASE_PASSWORD -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  second="$(cd "$shop" && env -u DATABASE_URL -u DATABASE_PASSWORD -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  given="$(cd "$shop" && env -u SHARP_ENV DATABASE_URL='host=127.0.0.1;port=1;dbname=shop' DATABASE_PASSWORD=none \
+    "${sharp[@]}" run 2>&1)" || true
+  marked="$(cd "$shop" && env -u SHARP_ENV DATABASE_URL='host=localhost;port=1;dbname=shop;sharp_owner=1' \
+    DATABASE_PASSWORD=none "${sharp[@]}" run 2>&1)" || true
+  if [[ $first != *"Applied M20261201000000_Orders."* || $first != *"mine as app"* || $second != *"mine as app"* ||
+    $first != *"mine as sharp_app"* || $marked != *"sharp_owner is only for"* ||
+    $second == *"Installed "* || $second == *"Applied "* || $second == *"mine mine"* || $given != *"cannot connect"* ]]; then
+    printf '%s\n' "$first" "$second" "$given" "$marked" >&2
+    cat "$shop/.data/session.log" >&2 || true
+    failed+=("sharp run supplies a database nobody gave an address for")
+  fi
+  uri="$(cd "$shop" && env -u DATABASE_URL -u SHARP_ENV "${sharp[@]}" database conn-uri DATABASE_URL 2>/dev/null)" || true
+  rows="$(cd "$shop" && echo 'SELECT current_user;' | env -u DATABASE_URL -u SHARP_ENV "${sharp[@]}" database shell DATABASE_URL 2>&1)" || true
+  if [[ $uri != postgresql://sharp:*@127.0.0.1:*/postgres || $rows != *sharp* ]]; then
+    printf '%s\n' "$uri" "$rows" >&2
+    failed+=("sharp database opens the database sharp supplies")
+  fi
+  # A new session starts no server for a value its type refuses, though the last build names one.
+  rm -r "$shop/.data"
+  given="$(cd "$shop" && env -u DATABASE_URL -u DATABASE_PASSWORD -u SHARP_ENV WORKERS=four "${sharp[@]}" run 2>&1)" || true
+  if [[ $given != *"WORKERS in the environment is no int"* || -d $shop/.data/postgresql ]]; then
+    printf '%s\n' "$given" >&2
+    failed+=("sharp run starts no server for a setting of the wrong type")
+  fi
+  # An image published from another platform compiles as it starts, and supplies no server there either.
+  given="$(cd "$shop" && env -u DATABASE_URL -u DATABASE_PASSWORD -u SHARP_ENV SHARP_PUBLISHED=1 "${sharp[@]}" run 2>&1)" || true
+  if [[ $given != *"DATABASE_URL has no value"* || -d $shop/.data/postgresql ]]; then
+    printf '%s\n' "$given" >&2
+    failed+=("a published image starts no server for a missing address")
+  fi
+  # The session ends its servers once its folder is gone, and then takes the folder off this computer's list of sessions.
+  local sessions="${XDG_CACHE_HOME:-$HOME/.cache}/mago/sessions" deadline=$((SECONDS + 60)) folder
+  [[ $OSTYPE != darwin* || -n ${XDG_CACHE_HOME:-} ]] || sessions="$HOME/Library/Caches/mago/sessions"
+  folder="$(cd "$shop" && pwd -P)"
+  rm -r "$shop"
+  while grep -rqF "\"$folder\"" "$sessions" 2> /dev/null; do
+    if ((SECONDS >= deadline)); then
+      failed+=("a deleted folder leaves the list of sessions")
+      break
+    fi
+    perl -e 'select(undef, undef, undef, 0.2)'
+  done
+}
+
+# `sharp test` of a project on PostgreSQL: its server is the tests' own, a migration that creates a role runs on it after
+# `sharp run` ran it on the app's, each run starts from the rows the migrations and `Seeding` made, and no address of
+# `.env` reaches a test.
+check_test_database() {
+  local scratch="$TMPDIR/test-database" shop install sharp ran first second changed settled after
+  rm -rf "$scratch"
+  mkdir -p "$scratch"
+  shop="$scratch/shop"
+  install=$(lay_out_install "$scratch/install")
+  sharp=(env -u DATABASE_URL -u DATABASE_PASSWORD -u SHARP_ENV "$install/bin/sharp" --no-version-check --colors never)
+  if ! (cd "$scratch" && "${sharp[@]}" new console shop); then
+    failed+=("sharp new console shop")
+    return
+  fi
+  rm "$shop/tests/CommandsTests.sharp"
+  local binds=('    singleton Environment = SystemEnvironment;' \
+    '    singleton Database(Environment environment) = new SystemPostgresDatabase(' \
+    '        environment.require<string>("DATABASE_URL"),' '        "app",' \
+    '        environment.require<string>("DATABASE_PASSWORD"),' '    );')
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.Data.Migrations;' \
+    'import Sharp.Data.Seeding;' 'import Sharp.Data.SystemPostgresDatabase;' 'import Sharp.System.Environment;' \
+    'import Sharp.System.SystemEnvironment;' '' 'module' '{' "${binds[@]}" '    transient Migrations = Migrations;' \
+    '    transient Seeding = FirstRows;' '}' > "$shop/app/Module.sharp"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.Data.Seeding;' '' \
+    'public class FirstRows : Seeding' '{' '    public FirstRows(private Database database) {}' '' \
+    '    public override async void run()' '    {' \
+    "        await this.database.execute(\"INSERT INTO notes SELECT 'first' WHERE NOT EXISTS (SELECT FROM notes)\");" \
+    '    }' '}' > "$shop/app/FirstRows.sharp"
+  mkdir "$shop/app/Migrations"
+  printf '%s\n' 'namespace App.Migrations;' '' 'import Sharp.Data.Migration;' 'import Sharp.Data.MigrationBuilder;' '' \
+    'public class M20261201000000_Notes : Migration' '{' '    public override string id => "M20261201000000_Notes";' '' \
+    '    public override void up(MigrationBuilder schema)' '    {' '        schema.sql("CREATE ROLE clerk");' \
+    '        schema.sql("CREATE TABLE notes (shop text)");' '    }' '' \
+    '    public override void down(MigrationBuilder schema)' '    {' '        schema.dropTable("notes");' '    }' '}' \
+    > "$shop/app/Migrations/M20261201000000_Notes.sharp"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.IO.Console;' '' \
+    'public class Commands' '{' '    public Commands(' '        private Database database,' \
+    '        private Console console,' '    ) {}' '' '    public async void main()' '    {' \
+    "        const seen = await this.database.scalar(\"SELECT 'rows: ' || string_agg(shop, ' ') FROM notes\");" \
+    '        if (seen is string) {' '            this.console.writeLine(seen);' '        }' '    }' '}' \
+    > "$shop/app/Commands.sharp"
+  printf '%s\n' 'namespace Tests;' '' 'import Sharp.Data.Database;' 'import Sharp.Data.SystemPostgresDatabase;' \
+    'import Sharp.System.Environment;' 'import Sharp.System.SystemEnvironment;' 'import Sharp.Testing.Expect;' \
+    'import Sharp.Testing.Test;' '' 'module : App' '{' "${binds[@]}" '}' '' \
+    'public class NotesTests' '{' '    public NotesTests(private Database database) {}' '' '    [Test]' \
+    '    public async void aRunAddsOneNote()' '    {' \
+    "        await this.database.execute(\"INSERT INTO notes VALUES ('test')\");" \
+    "        const seen = await this.database.scalar(\"SELECT string_agg(shop, ' ' ORDER BY shop) FROM notes\");" \
+    '        Expect.that(seen == "first test");' '    }' '}' > "$shop/tests/NotesTests.sharp"
+  ran="$(cd "$shop" && "${sharp[@]}" run 2>&1)" || true
+  printf '%s\n' "DATABASE_URL='host=127.0.0.1;port=1;dbname=shop'" 'DATABASE_PASSWORD=none' > "$shop/.env"
+  first="$(cd "$shop" && "${sharp[@]}" test 2>&1)" || true
+  second="$(cd "$shop" && "${sharp[@]}" test --all 2>&1)" || true
+  printf '%s\n' 'namespace App.Migrations;' '' 'import Sharp.Data.Migration;' 'import Sharp.Data.MigrationBuilder;' '' \
+    'public class M20261202000000_Labels : Migration' '{' '    public override string id => "M20261202000000_Labels";' '' \
+    '    public override void up(MigrationBuilder schema)' '    {' \
+    '        schema.sql("CREATE TABLE labels (label text)");' '    }' '' \
+    '    public override void down(MigrationBuilder schema)' '    {' '        schema.dropTable("labels");' '    }' '}' \
+    > "$shop/app/Migrations/M20261202000000_Labels.sharp"
+  changed="$(cd "$shop" && "${sharp[@]}" test --all 2>&1)" || true
+  settled="$(cd "$shop" && "${sharp[@]}" test --all 2>&1)" || true
+  rm "$shop/.env"
+  after="$(cd "$shop" && "${sharp[@]}" run 2>&1)" || true
+  if [[ $ran != *"rows: first"* || $first != *"1 test passed."* || $second != *"1 test passed."* ||
+    $changed != *"Applied M20261202000000_Labels."* || $changed != *"1 test passed."* ||
+    $settled != *"1 test passed."* || $settled == *"Applied "* || $after != *"rows: first"* ||
+    $after == *"rows: first "* || -n $(ls "$shop/.data/test" | grep '^sharp_test_' || true) ]]; then
+    printf '%s\n' "$ran" "$first" "$second" "$changed" "$settled" "$after" >&2
+    cat "$shop/.data/session.log" >&2 || true
+    failed+=("sharp test runs on a database of its own")
+  fi
+  # The session ends its servers once its folder is gone, and removes files of theirs while this does.
+  rm -rf "$shop"
+}
+
+# Writes a test of the project at `$1` that adds a visit to the real database `$2` builds and sees one alone, with the
+# class of `$3`, the insert `$4` and the count `$5`.
+write_visit_test() {
+  local shop="$1" database="$2"
+  mkdir -p "$shop/tests"
+  printf '%s\n' 'namespace Tests;' '' 'import Sharp.Data.Database;' "import Sharp.Data.$3;" \
+    'import Sharp.System.Environment;' 'import Sharp.System.SystemEnvironment;' 'import Sharp.Testing.Expect;' \
+    'import Sharp.Testing.Test;' '' 'module : App' '{' '    singleton Environment = SystemEnvironment;' \
+    "    singleton Database(Environment environment) = $database;" '}' '' \
+    'public class VisitsTests' '{' '    public VisitsTests(private Database database) {}' '' '    [Test]' \
+    '    public async void aRunStartsWithNoVisit()' '    {' "        await this.database.execute(\"$4\");" \
+    "        const seen = await this.database.scalar(\"$5\");" '        Expect.that(seen == "visit 1");' '    }' '}' \
+    > "$shop/tests/VisitsTests.sharp"
+}
+
+# `sharp run` of a project that reads a SQLite path nobody gave: it names a file in .data/, applies the migrations to
+# it, and keeps its rows for the next run.
+check_supplied_sqlite() {
+  local scratch="$TMPDIR/supplied-sqlite" shop install sharp first second third
+  rm -rf "$scratch"
+  mkdir -p "$scratch"
+  shop="$scratch/shop"
+  install=$(lay_out_install "$scratch/install")
+  sharp=("$install/bin/sharp" --no-version-check --colors never)
+  if ! (cd "$scratch" && "${sharp[@]}" new console shop); then
+    failed+=("sharp new console shop")
+    return
+  fi
+  rm -r "$shop/tests"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.Data.Migrations;' \
+    'import Sharp.Data.SystemSqliteDatabase;' 'import Sharp.System.Environment;' \
+    'import Sharp.System.SystemEnvironment;' '' 'module' '{' '    singleton Environment = SystemEnvironment;' \
+    '    singleton Database(Environment environment) =' \
+    '        new SystemSqliteDatabase(environment.require<string>("DATABASE_PATH"));' \
+    '    transient Migrations = Migrations;' '}' > "$shop/app/Module.sharp"
+  mkdir "$shop/app/Migrations"
+  printf '%s\n' 'namespace App.Migrations;' '' 'import Sharp.Data.Migration;' 'import Sharp.Data.MigrationBuilder;' '' \
+    'public class M20261201000000_Visits : Migration' '{' '    public override string id => "M20261201000000_Visits";' '' \
+    '    public override void up(MigrationBuilder schema)' '    {' \
+    '        schema.sql("CREATE TABLE visits (id INTEGER PRIMARY KEY)");' '    }' '' \
+    '    public override void down(MigrationBuilder schema)' '    {' '        schema.dropTable("visits");' '    }' '}' \
+    > "$shop/app/Migrations/M20261201000000_Visits.sharp"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.IO.Console;' '' \
+    'public class Commands' '{' '    public Commands(' '        private Database database,' \
+    '        private Console console,' '    ) {}' '' '    public async void main()' '    {' \
+    '        await this.database.execute("INSERT INTO visits DEFAULT VALUES");' \
+    "        const seen = await this.database.scalar(\"SELECT 'visit ' || count(*) FROM visits\");" \
+    '        if (seen is string) {' '            this.console.writeLine(seen);' '        }' '    }' '}' \
+    > "$shop/app/Commands.sharp"
+  first="$(cd "$shop" && env -u DATABASE_PATH -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  second="$(cd "$shop" && env -u DATABASE_PATH -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  if [[ $first != *"Applied M20261201000000_Visits."* || $first != *"visit 1"* || $second != *"visit 2"* ||
+    $second == *"Applied "* || ! -f $shop/.data/database_path.sqlite || ! -f $shop/.data/.gitignore ]]; then
+    printf '%s\n' "$first" "$second" >&2
+    failed+=("sharp run supplies a SQLite file nobody named")
+  fi
+  write_visit_test "$shop" 'new SystemSqliteDatabase(environment.require<string>("DATABASE_PATH"))' \
+    SystemSqliteDatabase 'INSERT INTO visits DEFAULT VALUES' "SELECT 'visit ' || count(*) FROM visits"
+  first="$(cd "$shop" && env -u DATABASE_PATH -u SHARP_ENV "${sharp[@]}" test 2>&1)" || true
+  second="$(cd "$shop" && env -u DATABASE_PATH -u SHARP_ENV "${sharp[@]}" test --all 2>&1)" || true
+  third="$(cd "$shop" && env -u DATABASE_PATH -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  if [[ $first != *"1 test passed."* || $second != *"1 test passed."* || $third != *"visit 3"* ]]; then
+    printf '%s\n' "$first" "$second" "$third" >&2
+    failed+=("sharp test runs on a SQLite file of its own")
+  fi
+}
+
+# `sharp run` of a project that reads a Redis address nobody gave: it installs Redis from conda-forge, has the folder's
+# session start it, and keeps its keys for the next run.
+check_supplied_redis() {
+  local scratch="$TMPDIR/supplied-redis" shop install sharp first second
+  rm -rf "$scratch"
+  mkdir -p "$scratch"
+  shop="$scratch/shop"
+  install=$(lay_out_install "$scratch/install")
+  sharp=("$install/bin/sharp" --no-version-check --colors never)
+  if ! (cd "$scratch" && "${sharp[@]}" new console shop); then
+    failed+=("sharp new console shop")
+    return
+  fi
+  rm -r "$shop/tests"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.RedisConnection;' 'import Sharp.System.Environment;' \
+    'import Sharp.System.SystemEnvironment;' '' 'module' '{' '    singleton Environment = SystemEnvironment;' \
+    '    singleton RedisConnection(Environment environment) =' \
+    '        new RedisConnection(environment.require<string>("REDIS_URL"));' '}' > "$shop/app/Module.sharp"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.RedisConnection;' 'import Sharp.IO.Console;' '' \
+    'public class Commands' '{' '    public Commands(' '        private RedisConnection redis,' \
+    '        private Console console,' '    ) {}' '' '    public void main()' '    {' \
+    '        const visits = this.redis.command(["INCR", "visits"]);' '        if (visits is int) {' \
+    '            this.console.writeLine(`visit ${visits}`);' '        }' '    }' '}' > "$shop/app/Commands.sharp"
+  first="$(cd "$shop" && env -u REDIS_URL -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  second="$(cd "$shop" && env -u REDIS_URL -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  if [[ $first != *"visit 1"* || $second != *"visit 2"* || $second == *"Installed "* ]]; then
+    printf '%s\n' "$first" "$second" >&2
+    cat "$shop/.data/session.log" >&2 || true
+    failed+=("sharp run supplies a Redis nobody gave an address for")
+  fi
+  mkdir -p "$shop/tests"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.RedisConnection;' 'import Sharp.System.Environment;' \
+    'import Sharp.System.SystemEnvironment;' 'import Sharp.Testing.Expect;' 'import Sharp.Testing.Test;' '' \
+    'module : App' '{' '    singleton Environment = SystemEnvironment;' '}' '' \
+    'public class VisitsTests' '{' '    public VisitsTests(private RedisConnection redis) {}' '' '    [Test]' \
+    '    public void aTestCountsItsOwnKeys()' '    {' \
+    '        this.redis.command(["INCR", "visits"]);' \
+    '        Expect.that(this.redis.command(["GET", "visits"]) == "1");' '    }' '}' > "$shop/tests/VisitsTests.sharp"
+  first="$(cd "$shop" && env -u REDIS_URL -u SHARP_ENV "${sharp[@]}" test 2>&1)" || true
+  second="$(cd "$shop" && env -u REDIS_URL -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  if [[ $first != *"1 test passed."* || $second != *"visit 3"* ]]; then
+    printf '%s\n' "$first" "$second" >&2
+    cat "$shop/.data/session.log" >&2 || true
+    failed+=("sharp test runs on a Redis of its own")
+  fi
+  # The lock sharp writes for the server it supplies is no save, so a watch starts its app once.
+  rm "$shop/sharp.lock"
+  (cd "$shop" && exec env -u REDIS_URL -u SHARP_ENV "${sharp[@]}" watch) > "$scratch/watch.log" 2>&1 &
+  local watch=$! deadline=$((SECONDS + 60))
+  until grep -q 'visit ' "$scratch/watch.log" || ((SECONDS >= deadline)); do
+    perl -e 'select(undef, undef, undef, 0.2)'
+  done
+  printf '\n' >> "$shop/app/Commands.sharp"
+  until grep -q 'app/Commands.sharp changed' "$scratch/watch.log" || ((SECONDS >= deadline)); do
+    perl -e 'select(undef, undef, undef, 0.2)'
+  done
+  kill "$watch" 2> /dev/null || true
+  wait "$watch" 2> /dev/null || true
+  if ((SECONDS >= deadline)) || grep -q 'sharp.lock changed' "$scratch/watch.log"; then
+    cat "$scratch/watch.log" >&2
+    failed+=("sharp watch takes its own lock for no save")
+  fi
+  # The session ends its servers once its folder is gone, and removes files of theirs while this does.
+  rm -rf "$shop"
+}
+
+# `sharp run` of a project that reads a MySQL address nobody gave: it installs MySQL from conda-forge, has the folder's
+# session start it, applies the migrations, and runs the app as the user the code names and as its own where it names
+# none.
+check_supplied_mysql() {
+  local scratch="$TMPDIR/supplied-mysql" shop install sharp first second third
+  rm -rf "$scratch"
+  mkdir -p "$scratch"
+  shop="$scratch/shop"
+  install=$(lay_out_install "$scratch/install")
+  sharp=("$install/bin/sharp" --no-version-check --colors never)
+  if ! (cd "$scratch" && "${sharp[@]}" new console shop); then
+    failed+=("sharp new console shop")
+    return
+  fi
+  rm -r "$shop/tests"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.Data.Migrations;' \
+    'import Sharp.Data.SystemMySqlDatabase;' 'import Sharp.System.Environment;' \
+    'import Sharp.System.SystemEnvironment;' '' 'module' '{' '    singleton Environment = SystemEnvironment;' \
+    '    singleton Database(Environment environment) = new SystemMySqlDatabase(' \
+    '        environment.require<string>("DATABASE_URL"),' '        "reports",' \
+    '        environment.require<string>("DATABASE_PASSWORD"),' '    );' \
+    '    singleton SystemMySqlDatabase(Environment environment) =' \
+    '        new SystemMySqlDatabase(environment.require<string>("DATABASE_URL"));' \
+    '    transient Migrations = Migrations;' '}' > "$shop/app/Module.sharp"
+  mkdir "$shop/app/Migrations"
+  printf '%s\n' 'namespace App.Migrations;' '' 'import Sharp.Data.Migration;' 'import Sharp.Data.MigrationBuilder;' '' \
+    'public class M20261201000000_Visits : Migration' '{' '    public override string id => "M20261201000000_Visits";' '' \
+    '    public override void up(MigrationBuilder schema)' '    {' \
+    '        schema.sql("CREATE TABLE visits (id INTEGER PRIMARY KEY AUTO_INCREMENT)");' '    }' '' \
+    '    public override void down(MigrationBuilder schema)' '    {' '        schema.dropTable("visits");' '    }' '}' \
+    > "$shop/app/Migrations/M20261201000000_Visits.sharp"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.Data.SystemMySqlDatabase;' \
+    'import Sharp.IO.Console;' '' 'public class Commands' '{' '    public Commands(' \
+    '        private Database database,' '        private SystemMySqlDatabase own,' \
+    '        private Console console,' '    ) {}' '' '    public async void main()' '    {' \
+    '        await this.database.execute("INSERT INTO visits () VALUES ()");' \
+    "        for (const database of [this.database, this.own]) {" \
+    "            const seen = await database.scalar(\"SELECT CONCAT('visit ', count(*), ' as ', current_user()) FROM visits\");" \
+    '            if (seen is string) {' '                this.console.writeLine(seen);' '            }' '        }' \
+    '    }' '}' > "$shop/app/Commands.sharp"
+  first="$(cd "$shop" && env -u DATABASE_URL -u DATABASE_PASSWORD -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  second="$(cd "$shop" && env -u DATABASE_URL -u DATABASE_PASSWORD -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  if [[ $first != *"Applied M20261201000000_Visits."* || $first != *"visit 1 as reports@"* ||
+    $first != *"visit 1 as sharp_app@"* || $second != *"visit 2 as reports@"* || $second == *"Applied "* ]]; then
+    printf '%s\n' "$first" "$second" >&2
+    cat "$shop/.data/session.log" >&2 || true
+    failed+=("sharp run supplies a MySQL nobody gave an address for")
+  fi
+  write_visit_test "$shop" 'new SystemMySqlDatabase(environment.require<string>("DATABASE_URL"), "reports", environment.require<string>("DATABASE_PASSWORD"))' \
+    SystemMySqlDatabase 'INSERT INTO visits () VALUES ()' "SELECT CONCAT('visit ', count(*)) FROM visits"
+  first="$(cd "$shop" && env -u DATABASE_URL -u DATABASE_PASSWORD -u SHARP_ENV "${sharp[@]}" test 2>&1)" || true
+  second="$(cd "$shop" && env -u DATABASE_URL -u DATABASE_PASSWORD -u SHARP_ENV "${sharp[@]}" test --all 2>&1)" || true
+  third="$(cd "$shop" && env -u DATABASE_URL -u DATABASE_PASSWORD -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  if [[ $first != *"1 test passed."* || $second != *"1 test passed."* || $third != *"visit 3 as reports@"* ]]; then
+    printf '%s\n' "$first" "$second" "$third" >&2
+    cat "$shop/.data/session.log" >&2 || true
+    failed+=("sharp test runs on a MySQL of its own")
+  fi
+  # The session ends its servers once its folder is gone, and removes files of theirs while this does.
+  rm -rf "$shop"
+}
+
+# `sharp run` of a project whose sharp.toml lists a service, a task before the app and a worker: it installs the
+# service's program from conda-forge, has the folder's session start it, runs the task and the worker, and gives the
+# app, the worker and `sharp task` what it provides.
+check_supplied_service() {
+  local scratch="$TMPDIR/supplied-service" shop install sharp first second
+  rm -rf "$scratch"
+  mkdir -p "$scratch"
+  shop="$scratch/shop"
+  install=$(lay_out_install "$scratch/install")
+  sharp=("$install/bin/sharp" --no-version-check --colors never)
+  if ! (cd "$scratch" && "${sharp[@]}" new console shop); then
+    failed+=("sharp new console shop")
+    return
+  fi
+  rm -r "$shop/tests"
+  sed 's/^\[workspace\]$/&\
+depends-on = ["prepare"]\
+workers = ["jobs:work"]/' "$shop/sharp.toml" > "$scratch/sharp.toml"
+  cp "$scratch/sharp.toml" "$shop/sharp.toml"
+  printf '%s\n' '' '[conda-dependencies]' 'redis-server = "8.*"' '' '[tasks.prepare]' 'cmd = "echo prepared > prepared"' \
+    '' '[tasks.show]' 'cmd = "echo $CACHE_URL > shown"' '' '[services.cache]' \
+    'cmd = "redis-server --port {{ port }} --dir {{ data }} --requirepass {{ secret }} --bind 127.0.0.1"' \
+    '' '[services.cache.provides]' \
+    'CACHE_URL = "redis://:{{ secret }}@127.0.0.1:{{ port }}"' >> "$shop/sharp.toml"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.RedisConnection;' 'import Sharp.System.Environment;' \
+    'import Sharp.System.SystemEnvironment;' '' 'module' '{' '    singleton Environment = SystemEnvironment;' \
+    '    singleton RedisConnection(Environment environment) =' \
+    '        new RedisConnection(environment.require<string>("CACHE_URL"));' '}' > "$shop/app/Module.sharp"
+  # The app ends once the worker beside it has reached the same cache.
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.RedisConnection;' '' 'public class Commands' '{' \
+    '    public Commands(private RedisConnection cache) {}' '' '    public void main()' '    {' \
+    '        this.cache.command(["RPUSH", "worked", "yes"]);' '    }' '}' > "$shop/app/Commands.sharp"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.RedisConnection;' 'import Sharp.IO.Console;' '' \
+    'public class Main' '{' '    public Main(' '        private RedisConnection cache,' \
+    '        private Console console,' '    ) {}' '' '    public void main()' '    {' \
+    '        this.cache.command(["BLPOP", "worked", "20"]);' \
+    '        const visits = this.cache.command(["INCR", "visits"]);' '        if (visits is int) {' \
+    '            this.console.writeLine(`visit ${visits}`);' '        }' '    }' '}' > "$shop/app/Main.sharp"
+  first="$(cd "$shop" && env -u CACHE_URL -u SHARP_ENV "${sharp[@]}" run app/Main.sharp 2>&1)" || true
+  second="$(cd "$shop" && env -u CACHE_URL -u SHARP_ENV "${sharp[@]}" run app/Main.sharp 2>&1)" || true
+  (cd "$shop" && env -u CACHE_URL -u SHARP_ENV "${sharp[@]}" task show) || true
+  if [[ $first != *"visit 1"* || $second != *"visit 2"* ||
+    $second == *"Installed "* || ! -f $shop/prepared ]] || ! grep -q '^redis://:' "$shop/shown" ||
+    ! grep -q redis-server "$shop/sharp.lock"; then
+    printf '%s\n' "$first" "$second" >&2
+    cat "$shop/.data/session.log" "$shop/.data/services/cache/log" >&2 || true
+    failed+=("sharp run starts a service of sharp.toml, with its tasks and workers")
+  fi
+  printf '%s\n' '' '[feature.test.services.stub]' \
+    'cmd = "redis-server --port {{ port }} --dir {{ data }} --bind 127.0.0.1"' '' \
+    '[feature.test.services.stub.provides]' 'STUB_URL = "redis://127.0.0.1:{{ port }}"' >> "$shop/sharp.toml"
+  mkdir -p "$shop/tests"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.RedisConnection;' 'import Sharp.System.Environment;' \
+    'import Sharp.System.SystemEnvironment;' 'import Sharp.Testing.Expect;' 'import Sharp.Testing.Test;' '' \
+    'module : App' '{' '    singleton Environment = SystemEnvironment;' '}' '' \
+    'public class CacheTests' '{' '    public CacheTests(' '        private RedisConnection cache,' \
+    '        private Environment environment,' '    ) {}' '' '    [Test]' \
+    '    public void aTestHasAServiceOfItsOwn()' '    {' \
+    '        this.cache.command(["INCR", "visits"]);' \
+    '        Expect.that(this.cache.command(["GET", "visits"]) == "1");' \
+    '        Expect.that(this.environment.require<string>("STUB_URL") != "");' '    }' '}' > "$shop/tests/CacheTests.sharp"
+  rm "$shop/prepared"
+  first="$(cd "$shop" && env -u CACHE_URL -u STUB_URL -u SHARP_ENV "${sharp[@]}" test 2>&1)" || true
+  second="$(cd "$shop" && env -u CACHE_URL -u SHARP_ENV "${sharp[@]}" run app/Main.sharp 2>&1)" || true
+  if [[ $first != *"1 test passed."* || $second != *"visit 3"* || ! -f $shop/prepared ]]; then
+    printf '%s\n' "$first" "$second" >&2
+    cat "$shop/.data/session.log" >&2 || true
+    failed+=("sharp test starts services of its own")
+  fi
+  # The session ends its servers once its folder is gone, and removes files of theirs while this does.
+  rm -rf "$shop"
+}
+
+# `sharp database upgrade` of a project held at an older PostgreSQL: the rows are there in the newer one.
+check_database_upgrade() {
+  local scratch="$TMPDIR/database-upgrade" shop install sharp first updated upgraded second
+  rm -rf "$scratch"
+  mkdir -p "$scratch"
+  shop="$scratch/shop"
+  install=$(lay_out_install "$scratch/install")
+  sharp=("$install/bin/sharp" --no-version-check --colors never)
+  if ! (cd "$scratch" && "${sharp[@]}" new console shop); then
+    failed+=("sharp new console shop")
+    return
+  fi
+  rm -r "$shop/tests"
+  cp "$shop/sharp.toml" "$scratch/sharp.toml"
+  printf '%s\n' '' '[constraints]' 'postgresql = "17.*"' >> "$shop/sharp.toml"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.Data.Migrations;' \
+    'import Sharp.Data.SystemPostgresDatabase;' 'import Sharp.System.Environment;' \
+    'import Sharp.System.SystemEnvironment;' '' 'module' '{' '    singleton Environment = SystemEnvironment;' \
+    '    singleton Database(Environment environment) =' \
+    '        new SystemPostgresDatabase(environment.require<string>("DATABASE_URL"));' \
+    '    transient Migrations = Migrations;' '}' > "$shop/app/Module.sharp"
+  mkdir "$shop/app/Migrations"
+  printf '%s\n' 'namespace App.Migrations;' '' 'import Sharp.Data.Migration;' 'import Sharp.Data.MigrationBuilder;' '' \
+    'public class M20261201000000_Visits : Migration' '{' '    public override string id => "M20261201000000_Visits";' '' \
+    '    public override void up(MigrationBuilder schema)' '    {' \
+    '        schema.sql("CREATE TABLE visits (id SERIAL PRIMARY KEY)");' '    }' '' \
+    '    public override void down(MigrationBuilder schema)' '    {' '        schema.dropTable("visits");' '    }' '}' \
+    > "$shop/app/Migrations/M20261201000000_Visits.sharp"
+  printf '%s\n' 'namespace App;' '' 'import Sharp.Data.Database;' 'import Sharp.IO.Console;' '' 'public class Commands' \
+    '{' '    public Commands(' '        private Database database,' '        private Console console,' '    ) {}' '' \
+    '    public async void main()' '    {' \
+    '        await this.database.execute("INSERT INTO visits DEFAULT VALUES");' \
+    "        const seen = await this.database.scalar(\"SELECT concat('visit ', count(*), ' on ', current_setting('server_version_num')) FROM visits\");" \
+    '        if (seen is string) {' '            this.console.writeLine(seen);' '        }' '    }' '}' \
+    > "$shop/app/Commands.sharp"
+  first="$(cd "$shop" && env -u DATABASE_URL -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  cp "$scratch/sharp.toml" "$shop/sharp.toml"
+  # An update keeps the server at its major version, and says that a newer one is there.
+  updated="$(cd "$shop" && env -u DATABASE_URL -u SHARP_ENV "${sharp[@]}" update 2>&1)" || true
+  upgraded="$(cd "$shop" && env -u DATABASE_URL -u SHARP_ENV "${sharp[@]}" database upgrade 2>&1)" || true
+  second="$(cd "$shop" && env -u DATABASE_URL -u SHARP_ENV "${sharp[@]}" run 2>&1)" || true
+  if [[ $first != *"visit 1 on 17"* || $upgraded != *"Moved the rows from PostgreSQL 17."* ||
+    $second != *"visit 2 on "* || $second == *"visit 2 on 17"* ||
+    $updated != *"is out. Run \`sharp database upgrade\`."* || $updated == *"error:"* ]]; then
+    printf '%s\n' "$first" "$updated" "$upgraded" "$second" >&2
+    cat "$shop/.data/session.log" >&2 || true
+    failed+=("sharp database upgrade keeps the rows in a newer PostgreSQL")
+  fi
+  # The session ends its servers once its folder is gone.
+  rm -r "$shop"
+}
+
+# A cloned project: `sharp run` installs the packages it lists, and runs the release it pins.
+check_clone_runs() {
+  local scratch="$TMPDIR/clone-runs" shop install sharp added cloned again first second
+  rm -rf "$scratch"
+  mkdir -p "$scratch"
+  shop="$scratch/shop"
+  install=$(lay_out_install "$scratch/install")
+  sharp=("$install/bin/sharp" --no-version-check --colors never)
+  if ! (cd "$scratch" && "${sharp[@]}" new console shop); then
+    failed+=("sharp new console shop")
+    return
+  fi
+  rm -r "$shop/tests"
+  added="$(cd "$shop" && "${sharp[@]}" add package psr/log 2>&1)" || true
+  rm -r "$shop/vendor"
+  cloned="$(cd "$shop" && "${sharp[@]}" run 2>&1)" || true
+  # Nothing is missing now, so the next run writes vendor/ no more, which would restart a sharp watch for ever.
+  touch "$scratch/cloned"
+  again="$(cd "$shop" && "${sharp[@]}" run 2>&1)" || true
+  printf '%s\n' '' '[tasks]' 'keys = "echo key=$SHARP_KEYS"' >> "$shop/sharp.toml"
+  first="$(cd "$shop" && env -u SHARP_KEYS -u SHARP_ENV "${sharp[@]}" task keys 2>&1 | grep '^key=')" || true
+  second="$(cd "$shop" && env -u SHARP_KEYS -u SHARP_ENV "${sharp[@]}" task keys 2>&1 | grep '^key=')" || true
+  if [[ ! $first =~ ^key=[0-9a-f]{8}:.{43}=$ || $first != "$second" ]]; then
+    failed+=("sharp supplies one SHARP_KEYS to a project that has none")
+  fi
+  if [[ $cloned != *"Installed 1 package."* || ! -d $shop/vendor/psr/log || $again == *"Installed "* || $shop/vendor/autoload.php -nt $scratch/cloned ]] ||
+    ! grep -q '^requires-sharp = "' "$shop/sharp.toml"; then
+    printf '%s\n' "$added" "$cloned" "$again" >&2
+    failed+=("sharp run installs a clone's packages")
+  fi
+}
+
+if $projects; then
+  add_unit 1 "sharp run names a setting that reaches a database through a method" '' "$root" check_untraced_address
+  ready_unit "$unit"
+  add_unit 1 "sharp run starts a database nobody gave an address for" '' "$root" check_supplied_database
+  ready_unit "$unit"
+  add_unit 1 "sharp test runs on a database of its own" '' "$root" check_test_database
+  ready_unit "$unit"
+  add_unit 1 "sharp run names a SQLite file nobody gave a path for" '' "$root" check_supplied_sqlite
+  ready_unit "$unit"
+  add_unit 1 "sharp run starts a Redis nobody gave an address for" '' "$root" check_supplied_redis
+  ready_unit "$unit"
+  add_unit 1 "sharp run starts a MySQL nobody gave an address for" '' "$root" check_supplied_mysql
+  ready_unit "$unit"
+  add_unit 1 "sharp run starts a service of sharp.toml, with its tasks and workers" '' "$root" check_supplied_service
+  ready_unit "$unit"
+  add_unit 1 "sharp database upgrade keeps the rows in a newer PostgreSQL" '' "$root" check_database_upgrade
+  ready_unit "$unit"
+  add_unit 1 "sharp run installs a clone's packages" '' "$root" check_clone_runs
+  ready_unit "$unit"
+fi
+
 if $run_proof; then
   mkdir "$TMPDIR/convert" "$TMPDIR/convert/project"
   add_unit "${seconds[$proof]:-1}" "sharp convert on sharp/mago/crates/converter/tests/project" \

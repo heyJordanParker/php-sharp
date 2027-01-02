@@ -85,6 +85,8 @@ use crate::effects::FunctionValue;
 use crate::effects::Parallel;
 use crate::effects::Roots;
 use crate::effects::Runs;
+use crate::effects::Server;
+use crate::effects::SettingRead;
 use crate::effects::Transaction;
 use crate::effects::TypeArgument;
 use crate::effects::built_by_sharp;
@@ -196,6 +198,7 @@ pub(crate) fn record_behaviors(
             })
             .collect();
         artifacts.effect_summaries.push(EffectSummary {
+            settings: Vec::new(),
             body: Body::Accessor(class.name, property, word(accessor)),
             member,
             effects: Vec::new(),
@@ -233,6 +236,7 @@ pub(crate) fn record_parse(context: &Context<'_, '_>, artifacts: &mut AnalysisAr
     let span = class.span;
     // A `parse` builds its object and has no effect, as a constructor has none, spec section 29.
     let summary = |body, member: &[u8]| EffectSummary {
+        settings: Vec::new(),
         body,
         member: word(member),
         effects: Vec::new(),
@@ -357,6 +361,22 @@ fn parsed_classes<'codebase>(
 
 /// The standard library's `ClassMembers`, which holds `Class<T>.parse`, spec section 25.
 const CLASS_MEMBERS: &[u8] = b"Sharp\\ClassMembers";
+const ENVIRONMENT: &[u8] = b"Sharp\\System\\Environment";
+const FAKE_ENVIRONMENT: &[u8] = b"Sharp\\Testing\\FakeEnvironment";
+
+/// The standard library's classes whose constructor's first argument is a server's address. A database takes its user
+/// and its password after it.
+const SERVERS: [(&[u8], Server); 4] = [
+    (b"Sharp\\Data\\SystemPostgresDatabase", Server::Postgres),
+    (b"Sharp\\Data\\SystemMySqlDatabase", Server::MySql),
+    (b"Sharp\\Data\\SystemSqliteDatabase", Server::Sqlite),
+    (b"Sharp\\Data\\RedisConnection", Server::Redis),
+];
+
+/// The server whose address the standard library's class `class` takes, when it is one of [`SERVERS`].
+pub(crate) fn server_of(class: &[u8]) -> Option<Server> {
+    SERVERS.iter().find(|(name, _)| class.eq_ignore_ascii_case(name)).map(|&(_, server)| server)
+}
 
 /// Records each lambda and method value `value` holds where a `.sharp` file gives it the place of type `declared` at
 /// `span`, when `declared`'s function types list effects. Only the solve knows the effects of the body such a value
@@ -487,6 +507,7 @@ fn summarize<'ast, 'arena>(
     let imports = Arc::clone(&context.imported_names);
     let scope = Arc::clone(&context.scope);
     let empty_summary = || EffectSummary {
+        settings: Vec::new(),
         body,
         member,
         effects: Vec::new(),
@@ -562,6 +583,8 @@ fn summarize<'ast, 'arena>(
         summary: empty_summary(),
         lambda_summaries: Vec::new(),
         listings: HashSet::default(),
+        initialized: HashMap::default(),
+        connections: Vec::new(),
     };
 
     // A local takes the roots of every value assigned to it anywhere in the body, so the walk repeats until no
@@ -569,6 +592,7 @@ fn summarize<'ast, 'arena>(
     loop {
         recorder.grew = false;
         recorder.summary = empty_summary();
+        recorder.connections.clear();
         if let Some(initializer) = initializer {
             SummaryWalker.walk_constructor_initializer(initializer, &mut recorder);
         }
@@ -602,6 +626,21 @@ fn summarize<'ast, 'arena>(
         }
     }
 
+    for connection in &recorder.connections {
+        let passwords: Vec<Word> = recorder
+            .summary
+            .settings
+            .iter()
+            .filter(|setting| Some(setting.span) == connection.password)
+            .map(|setting| setting.name)
+            .collect();
+        for setting in recorder.summary.settings.iter_mut().filter(|setting| setting.span == connection.address) {
+            setting.server = Some(connection.server);
+            setting.users.extend(connection.user);
+            setting.passwords.extend(&passwords);
+        }
+    }
+
     (recorder.summary, recorder.lambda_summaries, recorder.listings)
 }
 
@@ -613,6 +652,14 @@ pub(crate) fn initial_values(codebase: &CodebaseMetadata) -> Vec<(Word, Word)> {
         .values()
         .flat_map(|row| row.initial_values().iter().map(|property| (row.name, *property)))
         .collect()
+}
+
+/// A connection to a server, by the places in the body that give it its login.
+struct Connection {
+    server: Server,
+    address: Span,
+    user: Option<Word>,
+    password: Option<Span>,
 }
 
 /// The state of one body's walk.
@@ -653,6 +700,10 @@ struct Recorder<'analysis, 'ctx, 'ast, 'arena> {
     lambda_summaries: Vec<EffectSummary>,
     /// The sets of the program the body's summary read whole, so a watch analyzes the file again when one changes.
     listings: HashSet<Listing>,
+    /// What each local this body declares with one name starts as, by the declaration's offset.
+    initialized: HashMap<u32, &'ast Expression<'arena>>,
+    /// Each connection to a server the body makes.
+    connections: Vec<Connection>,
 }
 
 impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
@@ -1477,6 +1528,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                     callee: FunctionLikeIdentifier::Method(declaring_class, method_name),
                     class: named_class,
                 } => {
+                    self.setting_read(declaring_class, method_name, span, arguments);
                     // A read of attributes has the effects of the class its type argument names, spec section 1: none
                     // for a PHP# attribute class, and those each call gives for the body's own type parameter.
                     match self.attributes_read(declaring_class, method_name, span) {
@@ -1542,6 +1594,89 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         Some(argument)
     }
 
+    /// Records the connection `class`'s constructor makes, when it is a server's: where its address takes its text
+    /// from, the user it writes, and where its password takes its text from.
+    fn server_connection(&mut self, class: Word, arguments: &'ast ArgumentList<'arena>) {
+        let server = server_of(class.as_bytes());
+        let (Some(server), Some(address)) = (server, arguments.arguments.iter().next()) else {
+            return;
+        };
+        // The argument of the parameter `name`, which stands `position` arguments in when the call names none.
+        let argument = |position: usize, name: &[u8]| {
+            arguments.arguments.iter().enumerate().find_map(|(at, argument)| match argument {
+                Argument::Positional(positional) => (at == position).then_some(positional.value),
+                Argument::Named(named) => (named.name.value == name).then_some(named.value),
+            })
+        };
+        let takes_a_login = matches!(server, Server::Postgres | Server::MySql);
+        let user = argument(1, b"user")
+            .filter(|_| takes_a_login)
+            .and_then(|user| self.artifacts.get_expression_type(user))
+            .and_then(TUnion::get_single_literal_string_value)
+            .map(word);
+        let password = argument(2, b"password").filter(|_| takes_a_login).map(|password| self.text_from(password));
+        let address = self.text_from(address.value());
+        self.connections.push(Connection { server, address, user, password });
+    }
+
+    /// Where `value` takes its text from: the value itself, the left side of its `??`, or what its local starts as.
+    fn text_from(&self, mut value: &'ast Expression<'arena>) -> Span {
+        loop {
+            value = match value.unparenthesized() {
+                Expression::Binary(binary) if binary.operator.is_null_coalesce() => binary.lhs,
+                expression => {
+                    let initial = match expression {
+                        Expression::ConstantAccess(name) => self.context.resolved_names.binding(&name.name),
+                        _ => None,
+                    };
+                    let Some(Binding::Local(local)) = initial else {
+                        break;
+                    };
+                    let Some(initial) = self.initialized.get(&local.declaration.start.offset) else {
+                        break;
+                    };
+
+                    initial
+                }
+            };
+        }
+
+        value.unparenthesized().span()
+    }
+
+    /// Records the call at `span` when it is `Environment.require` or `Environment.variable` of a name it writes, on
+    /// anything but a test's `FakeEnvironment`, whose values no process sets.
+    fn setting_read(&mut self, class: Word, method: Word, span: Span, arguments: &'ast ArgumentList<'arena>) {
+        let required = match method.as_bytes() {
+            b"require" => true,
+            b"variable" => false,
+            _ => return,
+        };
+        if !self.codebase().is_instance_of(class, word(ENVIRONMENT))
+            || self.codebase().is_instance_of(class, word(FAKE_ENVIRONMENT))
+        {
+            return;
+        }
+        let name = arguments
+            .arguments
+            .iter()
+            .next()
+            .and_then(|argument| self.artifacts.get_expression_type(argument.value()))
+            .and_then(TUnion::get_single_literal_string_value)
+            .map(word);
+        let r#type = self
+            .artifacts
+            .inferred_type_arguments
+            .get(&(span.start.offset, span.end.offset))
+            .and_then(|arguments| arguments.first())
+            .filter(|r#type| !r#type.has_template())
+            .map(type_text);
+        if let (Some(name), Some(r#type)) = (name, r#type) {
+            let (users, passwords) = (Vec::new(), Vec::new());
+            self.summary.settings.push(SettingRead { name, r#type, span, required, server: None, users, passwords });
+        }
+    }
+
     /// Records the call at `span` of the standard library's `Class<T>.parse`, or of a method it marks
     /// `ParsesTypeArgument`, as `Json.parse<T>`, spec sections 10, 23, 24, 25 and 29: a parse builds what it reads with
     /// PHP# readers, which have no effect, and only a class whose construction is pure, so it runs nothing with an
@@ -1559,6 +1694,10 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         if codebase.class_key(class) == codebase.class_key(word(CLASS_MEMBERS)) && method.as_bytes() == b"parse" {
             self.class_value_builds(receiver, method, span);
             return true;
+        }
+        // A setting's read is `Environment`'s own member, whose effect the call keeps, spec section 29.
+        if codebase.is_instance_of(class, word(ENVIRONMENT)) {
+            return false;
         }
         if !codebase
             .get_method(class, method)
@@ -2159,6 +2298,13 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
 
     /// Records `: super(…)`: the call of the base class's constructor the analysis resolved at its span.
     fn constructor_initializer(&mut self, initializer: &'ast ConstructorInitializer<'arena>) {
+        let span = initializer.span();
+        for target in self.artifacts.call_targets.get(&(span.start.offset, span.end.offset)).into_iter().flatten() {
+            if let CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Method(declaring_class, _), .. } = *target
+            {
+                self.server_connection(declaring_class, &initializer.argument_list);
+            }
+        }
         self.call_targets(initializer.span(), None, &initializer.argument_list);
     }
 
@@ -2230,6 +2376,9 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 (declaring, constructor)
             }
         };
+        if let Some(arguments) = &instantiation.argument_list {
+            self.server_connection(declaring.name, arguments);
+        }
         if declaring.flags.is_sharp() {
             let Some(metadata) = codebase.get_method(declaring.name, constructor) else {
                 return;
@@ -2697,7 +2846,10 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Recorder<'_, '_, 'ast, 'arena>> for Summ
             recorder.dispose(declaration);
         }
         match &declaration.target {
-            LocalTarget::Name(name) => recorder.store(name.span, declaration.value),
+            LocalTarget::Name(name) => {
+                recorder.initialized.insert(name.span.start.offset, declaration.value);
+                recorder.store(name.span, declaration.value);
+            }
             // Each local an unpack declares holds a part of the value, as a loop variable holds a part of its source.
             LocalTarget::Unpack(unpack) => {
                 let roots = recorder.stored_roots(declaration.value);
@@ -2919,4 +3071,16 @@ fn declared_effects(codebase: &CodebaseMetadata, value_type: &TUnion) -> Vec<Wor
     }
 
     effects
+}
+
+/// `type` as the engine reads a type's text, which names an enum as it names a class.
+fn type_text(r#type: &TUnion) -> Word {
+    let mut text = String::from_utf8_lossy(r#type.get_id().as_bytes()).into_owned();
+    while let Some(start) = text.find("enum(") {
+        let end = text[start..].find(')').map_or(text.len(), |end| start + end);
+        text.replace_range(end..(end + 1).min(text.len()), "");
+        text.replace_range(start..start + "enum(".len(), "");
+    }
+
+    word(text.as_bytes())
 }

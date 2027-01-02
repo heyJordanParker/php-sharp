@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# .github/actions/archive/database <install>: a web app on PostgreSQL, started by the install's sharp with no server
+# installed and no address written, answers a request from the database. The clean Debian of ARCHIVE runs it as root,
+# where PostgreSQL runs as nobody.
+if (($# != 1)); then
+  echo "usage: .github/actions/archive/database <install>" >&2
+  exit 2
+fi
+install=$1
+
+# Every folder above the app must let nobody in, which mktemp's own doesn't.
+scratch="$(mktemp -d)"
+chmod 755 "$scratch"
+cd "$scratch"
+"$install/bin/sharp" --no-version-check new web shop
+cd shop
+rm -r tests app/Home
+cat > app/Module.sharp << 'SHARP'
+namespace App;
+
+import Sharp.Data.SystemPostgresDatabase;
+import Sharp.System.Environment;
+
+module
+{
+    singleton SystemPostgresDatabase(Environment environment) = new SystemPostgresDatabase(
+        environment.require<string>("DATABASE_URL"),
+    );
+}
+SHARP
+cat > app/Web.sharp << 'SHARP'
+namespace App;
+
+import Sharp.Data.SystemPostgresDatabase;
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public Web(
+        private SystemPostgresDatabase database,
+    ) {}
+
+    public async void main(HttpContext context)
+    {
+        const answer = await this.database.scalar("select 'answered by ' || current_user");
+        if (answer is string) {
+            context.response.write(answer);
+        }
+    }
+}
+SHARP
+
+env -u DATABASE_URL -u SHARP_ENV "$install/bin/sharp" --no-version-check run --urls http://127.0.0.1:18081 \
+  > "$scratch/run.log" 2>&1 &
+server=$!
+# The session ends its PostgreSQL once the app's folder is gone.
+trap 'kill "$server" 2> /dev/null || true; rm -r "$scratch"' EXIT
+# The first run installs PostgreSQL before it listens.
+for ((second = 1; ; second++)); do
+  response="$({ exec 3<> /dev/tcp/127.0.0.1/18081 && printf 'GET / HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 && sed '1,/^\r$/d' <&3; } 2> /dev/null || true)"
+  if [[ $response == "answered by sharp_app" ]]; then
+    echo "$response"
+    break
+  fi
+  if ! kill -0 "$server" 2> /dev/null || ((second == 180)); then
+    cat "$scratch/run.log" .data/session.log || true
+    echo "::error::The app served no row of its database in 180 seconds, or stopped. Its logs are above, and the last request printed: $response"
+    exit 1
+  fi
+  sleep 1
+done

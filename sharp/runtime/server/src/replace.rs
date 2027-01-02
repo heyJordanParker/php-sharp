@@ -35,7 +35,7 @@ const HELD: &str = "SHARP_HELD";
 /// Serves `app` as [`crate::run`] does, from a worker process whose file can be replaced while it serves. `serving`'s
 /// builds are none, since a new build is a new file.
 pub fn run_replaceable(app: &'static dyn App, settings: Settings, serving: Serving) -> ExitCode {
-    let address = serving.listen.clone().unwrap_or_else(|| settings.listen.clone());
+    let address = settings.address(serving.listen.clone());
     match first_process(&address) {
         Some(Ok(code)) => code,
         Some(Err(error)) => {

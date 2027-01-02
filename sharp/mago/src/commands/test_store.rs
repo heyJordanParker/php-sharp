@@ -140,7 +140,7 @@ mod tests {
     use mago_database::file::FileId;
 
     fn test(name: &str, hash: Option<u64>) -> TestHash {
-        TestHash { name: name.to_owned(), hash, file: FileId::zero(), takes_arguments: false }
+        TestHash { name: name.to_owned(), hash, file: FileId::zero(), takes_arguments: false, reaches_server: false }
     }
 
     #[test]

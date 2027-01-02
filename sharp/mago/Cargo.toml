@@ -198,7 +198,9 @@ mago-collector = { path = "crates/collector" }
 mago-database = { path = "crates/database", default-features = false }
 mago-objects = { path = "crates/objects" }
 mago-guard = { path = "crates/guard" }
+mago-conda = { path = "crates/conda" }
 mago-packages = { path = "crates/packages" }
+mago-session = { path = "crates/session" }
 mago-orchestrator = { path = "crates/orchestrator" }
 mago-server = { path = "crates/server" }
 mago-extension = { path = "crates/extension" }
@@ -307,7 +309,9 @@ mago-formatter = { workspace = true, features = ["serde"] }
 mago-text-edit = { workspace = true }
 mago-php-version = { workspace = true }
 mago-composer = { workspace = true }
+mago-conda = { workspace = true }
 mago-packages = { workspace = true }
+mago-session = { workspace = true }
 chrono = { workspace = true }
 mago-prelude = { workspace = true, features = ["serde"] }
 mago-analyzer = { workspace = true }

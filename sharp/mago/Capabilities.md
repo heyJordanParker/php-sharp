@@ -27,6 +27,7 @@
 - A PHP# developer can hold back new releases, allow prereleases, or test the oldest allowed versions.
 - A PHP# developer can trust that no version with a known vulnerability is picked, unless the project lists it.
 - A PHP# developer can restore the exact files sharp.lock pins, offline once they are cached.
+- A PHP# developer can have the `sharp` a project pins downloaded and used.
 - A PHP# developer can remove and update a package.
 - A PHP# developer can list the packages, the outdated ones and the vulnerable ones.
 - A PHP# developer can see why a package is installed.
@@ -71,6 +72,15 @@
 
 ## Run and test
 - A PHP# developer can build a project and run it.
+- A PHP# developer can run an app that uses PostgreSQL with no server installed and no address written.
+- A PHP# developer can run an app that uses SQLite with no path written, and keeps its rows in the project's folder.
+- A PHP# developer can run an app that uses Redis with no server installed and no address written.
+- A PHP# developer can run an app that uses MySQL with no server installed and no address written.
+- A PHP# developer can list a server that the app's code can't name, with the program it runs, from conda-forge or from its maker's archive.
+- A PHP# developer can have the app's workers run beside it, and tasks run before it.
+- A PHP# developer can run an app and find its database migrated, with its users and extensions.
+- A PHP# developer can see which settings a project still needs.
+- A PHP# developer can have each setting's value checked against its type before the app starts.
 - A PHP# developer can choose the URL a web project listens on.
 - A PHP# developer can run the last build without building again.
 - A PHP# developer can run a lone file with no project around it.
@@ -83,6 +93,7 @@
 - A PHP# developer can set a limit on a task's time, which ends the task and fails it.
 - A PHP# developer can have a test that never ends stopped, failed and named.
 - A PHP# developer can test an app against a real database or server.
+- A PHP# developer can have each test run start on a new, migrated database.
 - A PHP# developer can be sure a test reaches nothing real that its test module doesn't bind.
 - A PHP# developer can have a test of two calls at once run in every order the calls can take. (not built)
 - A PHP# developer can make an outside service fail in a test. (not built)
@@ -98,7 +109,10 @@
 ## Data
 - A PHP# developer can add an empty migration.
 - A PHP# developer can apply a project's pending migrations.
+- A PHP# developer can open the database a project runs on, or get its address.
+- A PHP# developer can move the database's rows to a new major version.
 - A PHP# developer can print a key for the key ring SHARP_KEYS.
+- A PHP# developer can run an app that keeps secrets with no key written.
 
 ## Inspect
 - A PHP# developer can read how a part of the language works, with no network.

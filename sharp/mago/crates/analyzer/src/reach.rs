@@ -3,6 +3,7 @@
 //! It is rapid type analysis: a call through an interface or an open class reaches only the classes reached code
 //! creates, and a class the container builds takes the services its modules bind.
 
+use std::collections::BTreeSet;
 use std::hash::DefaultHasher;
 use std::hash::Hash;
 use std::hash::Hasher;
@@ -41,6 +42,7 @@ use rayon::iter::ParallelIterator;
 use rayon::slice::ParallelSliceMut;
 
 use crate::code::IssueCode;
+use crate::effects::summary::server_of;
 use crate::statement::module::Bound;
 use crate::statement::module::Dependency;
 use crate::statement::module::TestServices;
@@ -114,6 +116,9 @@ pub struct Unbound {
     pub module: Word,
 }
 
+/// The classes that make a database's tables and its first rows, each with the methods that do.
+const FILLS: [(&[u8], &[&[u8]]); 2] = [(b"sharp\\data\\migration", &[b"up"]), (b"sharp\\data\\seeding", &[b"run"])];
+
 /// The class whose type argument names the program a test serves, which the container then builds.
 const TEST_SERVER: &str = "Sharp\\Testing\\TestServer";
 
@@ -126,6 +131,8 @@ pub struct Walked {
     pub tests: Vec<TestHash>,
     /// The `real-effect-in-test` error of each real effect a test reaches that its module doesn't bind.
     pub refusals: Vec<Issue>,
+    /// The hash of what the project's migrations and seedings can reach, which a database the tests fill is made from.
+    pub migrated: u64,
 }
 
 /// One method marked `[Test]` of a test class the runner creates.
@@ -139,6 +146,8 @@ pub struct TestHash {
     pub file: FileId,
     /// Whether its `[Test]` takes arguments, so it has a case for each.
     pub takes_arguments: bool,
+    /// Whether it reaches a real server at an address, as it may when what it reaches can have any effect.
+    pub reaches_server: bool,
 }
 
 /// Walks every test of `codebase`.
@@ -189,6 +198,7 @@ pub fn walk_tests(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>) 
     }
     walked.tests.sort_by(|left, right| left.name.cmp(&right.name));
     walked.refusals.sort_by(|left, right| left.message.cmp(&right.message));
+    walked.migrated = graph.migrated();
 
     walked
 }
@@ -216,8 +226,9 @@ fn test_of<'codebase>(
     let hash = (!real).then(|| graph.fingerprint(&reach));
 
     let name = format!("{}::{declared}", class.original_name);
-
-    (TestHash { name, hash, file: class.span.file_id, takes_arguments }, refusals)
+    let reaches_server = reach.any_effect
+        || reach.created.iter().any(|class| server_of(graph.classes[class as usize].name.as_bytes()).is_some());
+    (TestHash { name, hash, file: class.span.file_id, takes_arguments, reaches_server }, refusals)
 }
 
 /// The error that refuses `test`, declared at `at`, for reaching `unbound`.
@@ -503,6 +514,38 @@ impl<'codebase> ReferenceGraph<'codebase> {
         };
 
         self.walk(&services, class, method)
+    }
+
+    /// The hash of every migration and seeding of the project, what each can reach, and every module that binds one.
+    fn migrated(&self) -> u64 {
+        let codebase = self.codebase;
+        let services = Served { services: TestServices::new(codebase, None), module: None };
+        let signature = |file: FileId| codebase.get_file_signature(&file).map(|signature| signature.hash);
+        let mut hashes: BTreeSet<u64> = codebase
+            .modules
+            .iter()
+            .filter(|module| module.kind != ModuleKind::Test)
+            .filter_map(|module| signature(module.span.file_id))
+            .collect();
+        for (key, class) in codebase.class_likes.keys().filter_map(|key| Some((*key, codebase.get_class_like(*key)?))) {
+            let parent = |parent: &[u8]| {
+                class.all_parent_classes.iter().any(|class| class.as_bytes().eq_ignore_ascii_case(parent))
+            };
+            let Some((_, methods)) = FILLS.iter().find(|(filled, _)| parent(filled)) else {
+                continue;
+            };
+            if class.flags.is_abstract() {
+                continue;
+            }
+            hashes.extend(signature(class.span.file_id));
+            hashes.extend(methods.iter().map(|method| self.fingerprint(&self.walk(&services, key, word(method)))));
+        }
+        let mut state = DefaultHasher::new();
+        for hash in &hashes {
+            hash.hash(&mut state);
+        }
+
+        state.finish()
     }
 
     fn services(&self, file: FileId) -> Served<'codebase> {

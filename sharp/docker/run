@@ -93,6 +93,11 @@ echo "sharp/docker/run: $image ready at $(date -u +%Y-%m-%dT%H:%M:%SZ)" >&2
 state="${XDG_STATE_HOME:-$HOME/.local/state}"
 mkdir -p "$state/php-sharp"
 volumes+=(--volume "$state/php-sharp:$state/php-sharp")
+# The container runs as the caller, whom the image's /etc/passwd doesn't name, and PostgreSQL's initdb refuses a user
+# with no entry there. On Linux the caller's entry is in the machine's own file.
+if [[ "$(uname -s)" == Linux ]]; then
+  volumes+=(--volume /etc/passwd:/etc/passwd:ro --volume /etc/group:/etc/group:ro)
+fi
 # An append to a file stays whole only among writers on one kernel, and the Mac's file sharing into Docker's VM gives the
 # host and the container two, so the container's records write to a file of this run's own, SHARP_RECORD_FILE, and this
 # script, on the host, appends its rows to builds.jsonl once the container ends, as Docker's logging drivers make the

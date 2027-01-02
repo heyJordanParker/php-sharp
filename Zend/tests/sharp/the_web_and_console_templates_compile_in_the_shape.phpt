@@ -14,7 +14,7 @@ function template_files(string $kind): array
         if (in_array($name, ['public/favicon.ico'], true)) {
             continue;
         }
-        $files[$name] = str_replace(['{{name}}', '{{version}}'], ['shop', 'dev-master'], file_get_contents($file->getPathname()));
+        $files[$name] = str_replace(['{{name}}', '{{version}}', '{{sharp}}'], ['shop', 'dev-master', '*'], file_get_contents($file->getPathname()));
     }
 
     return $files;
@@ -37,5 +37,5 @@ foreach (['web', 'console'] as $kind) {
 }
 ?>
 --EXPECT--
-web: 10 files compile
-console: 6 files compile
+web: 9 files compile
+console: 5 files compile

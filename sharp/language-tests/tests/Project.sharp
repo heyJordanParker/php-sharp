@@ -55,7 +55,7 @@ public class Project
     // this one run and `-u`, `NAME` removes one.
     internal async ProcessResult under(List<string> settings, List<string> arguments)
     {
-        const executable = this.environment.require("SHARP_UNDER_TEST");
+        const executable = this.environment.require<string>("SHARP_UNDER_TEST");
         const result = await this.process.run("/usr/bin/env", this.command(executable, settings, arguments));
 
         return new ProcessResult(result.exitCode, Project.printed(result.output), Project.printed(result.errorOutput));
@@ -64,7 +64,7 @@ public class Project
     // Starts `sharp <arguments>` in the project, which runs until the test kills it.
     internal ChildProcess start(List<string> arguments)
     {
-        const executable = this.environment.require("SHARP_UNDER_TEST");
+        const executable = this.environment.require<string>("SHARP_UNDER_TEST");
 
         return this.process.start("/usr/bin/env", this.command(executable, [], arguments));
     }
@@ -73,7 +73,7 @@ public class Project
     // which `sharp` takes over.
     internal ChildProcess startStoppable(List<string> arguments)
     {
-        const executable = this.environment.require("SHARP_UNDER_TEST");
+        const executable = this.environment.require<string>("SHARP_UNDER_TEST");
         List<string> shell = ["-c", "echo $$; exec \"$@\"", "sh", "/usr/bin/env"];
         for (const argument of this.command(executable, [], arguments)) {
             shell.add(argument);
