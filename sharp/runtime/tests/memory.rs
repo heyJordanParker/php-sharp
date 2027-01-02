@@ -32,6 +32,11 @@ fn a_copy_gets_memory() -> bool {
         // A copy that waits for a thread it does not have ends by this alarm.
         // SAFETY: the call takes a number of seconds.
         unsafe { libc::alarm(5) };
+        // The copy holds what the other tests have open, and a port one of them closes has to stop answering.
+        for descriptor in 3..1024 {
+            // SAFETY: the call takes a number, and nothing of the copy holds it.
+            unsafe { libc::close(descriptor) };
+        }
         churn();
         // SAFETY: the call ends the copy.
         unsafe { libc::_exit(0) };
