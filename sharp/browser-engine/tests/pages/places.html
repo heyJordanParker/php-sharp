@@ -1,0 +1,44 @@
+<!doctype html><title>Where boxes out of the flow stand</title><style>body { font: 16px/20px "Liberation Sans"; margin: 8px } section { margin-bottom: 6px } .a { position: absolute }</style>
+<section>some words <i class="a">abs</i> and more</section>
+<section>some words <div class="a">abs</div> and more</section>
+<section><span>in a span <b class="a">abs</b></span> and more</section>
+<section><span>in a span <div class="a">abs</div></span> and more</section>
+<section><i class="a">first</i> and more</section>
+<section><div class="a">first</div> and more</section>
+<section><div>block</div><i class="a">after a block</i></section>
+<section><div>block</div><i class="a">between</i> text</section>
+<section><button>one</button><select class="a"><option>x</select><button>two</button></section>
+<section style="text-align: center">centered <i class="a">abs</i></section>
+<section style="text-align: center"><i class="a">alone</i></section>
+<section style="text-align: right"><i class="a">alone</i>x</section>
+<section style="width: 100px">words that wrap at the end <i class="a">abs</i></section>
+<section><input><span class="a">icon</span></section>
+<section><label>Name <input> <svg class="a" width="10" height="10"></svg></label></section>
+<section style="position: relative">text <i class="a" style="right: 0">abs</i></section>
+<section style="position: relative">text <i class="a" style="top: 0">abs</i></section>
+<section>line<br><i class="a">abs</i></section>
+<section style="display: flex"><i class="a">abs</i>text</section>
+<section style="display: flex; justify-content: center; align-items: center; height: 40px"><i class="a">abs</i></section>
+<section style="display: grid; place-items: center; height: 40px"><i class="a">abs</i></section>
+<section><span class="a">only</span></section>
+<section><i style="position: fixed">fixed</i> text</section>
+<section>x <i style="position: fixed">fixed</i> text</section>
+<section style="line-height: 40px">tall <i class="a" style="line-height: 20px">abs</i></section>
+<section><div style="display: inline-block">box <i class="a">abs</i></div></section>
+<section dir="rtl"><i class="a">abs</i></section>
+<section dir="rtl">text <i class="a">abs</i></section>
+<section><div style="float: left; width: 50px; height: 20px"></div>text <i class="a">abs</i></section>
+<section style="padding-left: 20px; text-indent: 10px"><i class="a">abs</i></section>
+<section><p>para</p><div class="a">abs</div><p>para</p></section>
+<section><p>para</p><i class="a">abs</i><p>para</p></section>
+<section>text <i class="a">abs</i><div>block</div></section>
+<section><input> <select class="a"></select><div>block</div></section>
+<section>text <div class="a">abs</div><div>block</div></section>
+<section><div>block</div> <i class="a">abs</i> text</section>
+<section><div>block</div> text <i class="a">abs</i></section>
+<section>text<div>block</div><i class="a">abs</i></section>
+<section>text <i class="a">abs</i> <div>block</div></section>
+<section>text <i class="a" style="position: static; float: left; width: 30px">fl</i> more<div>block</div></section>
+<section>text <i class="a" style="position: static; float: right; width: 30px">fl</i> more<div>block</div>end</section>
+<section>text <b class="a">abs</b> more<div>block</div>end</section>
+<script>window.out = []; document.querySelectorAll("section").forEach((one, at) => { const a = one.getBoundingClientRect(), b = one.querySelector("[class], [style*=fixed]").getBoundingClientRect(); out.push(`${at + 1} ${Math.round(a.height)}: ${Math.round(b.x - a.x)} ${Math.round(b.y - a.y)} ${Math.round(b.width)} ${Math.round(b.height)}`); });</script>

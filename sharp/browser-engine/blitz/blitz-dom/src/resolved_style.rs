@@ -711,7 +711,9 @@ impl BaseDocument {
                     if let Ok((matrix, is_3d)) =
                         transform.to_transform_3d_matrix_f64(Some(&reference_box))
                     {
-                        return format_matrix(&matrix, is_3d);
+                        let m = &matrix;
+                        let is_flat = [m.m13, m.m14, m.m23, m.m24, m.m31, m.m32, m.m34, m.m43].iter().all(|one| *one == 0.0) && m.m33 == 1.0 && m.m44 == 1.0;
+                        return format_matrix(m, is_3d && !is_flat);
                     }
                 }
             }

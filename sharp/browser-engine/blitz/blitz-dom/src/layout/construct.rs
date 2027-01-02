@@ -86,20 +86,9 @@ impl LayoutChildren {
     }
 
     fn maybe_push_anon_block(&mut self, doc: &mut BaseDocument) {
-        fn block_is_only_whitespace(doc: &BaseDocument, node_id: NodeId) -> bool {
-            for child_id in doc.nodes[node_id].children.iter().copied() {
-                let child = &doc.nodes[child_id];
-                if !child.is_collapsible_whitespace_node() {
-                    return false;
-                }
-            }
-
-            true
-        }
-
         // If anonymous block node only contains whitespace then delete it
         if let Some(anon_id) = self.anonymous_block_id {
-            if block_is_only_whitespace(doc, anon_id) {
+            if !self.has_line(doc) {
                 // Remove by identity, not pop(): hoisted display:contents
                 // children may have been pushed after the anon block.
                 if let Some(pos) = self.children.iter().rposition(|id| *id == anon_id) {
@@ -111,6 +100,12 @@ impl LayoutChildren {
         }
 
         self.anonymous_block_id = None;
+    }
+
+    /// Whether an anonymous block is open that holds more than white space.
+    fn has_line(&self, doc: &BaseDocument) -> bool {
+        let Some(open) = self.anonymous_block_id else { return false };
+        doc.nodes[open].children.iter().any(|child| !doc.nodes[*child].is_collapsible_whitespace_node())
     }
 
     fn push_wrapped(
@@ -300,6 +295,7 @@ struct FlowClassification {
     has_contents: bool,
     /// An in-flow inline-level child that is laid out in an anonymous block (text, or an inline box without block content).
     has_inline_level: bool,
+    has_inline_out_of_flow: bool,
 }
 
 impl Default for FlowClassification {
@@ -310,6 +306,7 @@ impl Default for FlowClassification {
             all_out_of_flow: true,
             has_contents: false,
             has_inline_level: false,
+            has_inline_out_of_flow: false,
         }
     }
 }
@@ -377,6 +374,12 @@ fn classify_flow_children(
             ) && matches!(float, Float::None);
 
             if !is_in_flow {
+                // One that would stand in a line has its place there, also when it is alone.
+                if position.is_absolutely_positioned()
+                    && style.is_some_and(|style| style.get_box().original_display.outside() == DisplayOutside::Inline)
+                {
+                    classification.has_inline_out_of_flow = true;
+                }
                 continue;
             }
 
@@ -624,7 +627,7 @@ fn collect_layout_children_with_wrap(
                     .insert(NodeFlags::IS_INLINE_WITH_ONLY_BLOCK_CHILDREN);
             }
 
-            if classification.all_out_of_flow {
+            if classification.all_out_of_flow && !classification.has_inline_out_of_flow {
                 // Contents-transparent: a display:contents child may be
                 // holding the out-of-flow elements (otherwise the contents
                 // node itself would be pushed as a layout box).
@@ -899,6 +902,10 @@ fn collect_complex_layout_children(
             display_outside,
             out.anonymous_block_id.is_some(),
         ) {
+            out.push_wrapped(container_node_id, child_id, doc);
+        }
+        // A box out of the flow doesn't end the line that it stands in.
+        else if child_flow == ChildFlow::Block && doc.nodes[child_id].is_out_of_line() && out.has_line(doc) {
             out.push_wrapped(container_node_id, child_id, doc);
         }
         // Else push the child directly (and close any open "anonymous block container")

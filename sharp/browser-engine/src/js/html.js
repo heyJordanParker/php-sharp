@@ -60,10 +60,12 @@ const MEDIA = ["abort", "canplay", "canplaythrough", "durationchange", "emptied"
 const HANDLED = ["animationcancel", "animationend", "animationiteration", "animationstart", "auxclick", "beforeinput", "beforematch", "beforetoggle", "blur", "cancel", "change", "click", "close", "contextmenu", "copy", "cut", "dblclick", "drag", "dragend", "dragenter", "dragleave", "dragover", "dragstart", "drop", "error", "focus", "formdata", "gotpointercapture", "input", "invalid", "keydown", "keypress", "keyup", "load", "lostpointercapture", "mousedown", "mouseenter", "mouseleave", "mousemove", "mouseout", "mouseover", "mouseup", "paste", "pointercancel", "pointerdown", "pointerenter", "pointerleave", "pointermove", "pointerout", "pointerover", "pointerup", "reset", "resize", "scroll", "scrollend", "select", "selectionchange", "selectstart", "submit", "toggle", "transitioncancel", "transitionend", "transitionrun", "transitionstart", "wheel", ...MEDIA];
 handlers(HTMLElement, HANDLED);
 
+class SVGAnimatedString {}
+Object.defineProperty(SVGAnimatedString.prototype, Symbol.toStringTag, { value: "SVGAnimatedString", configurable: true });
 class SVGElement extends Element {
   get style() { return this._style ??= inlineStyle(this); }
   set style(text) { this.setAttribute("style", text); }
-  get className() { const element = this; return { get baseVal() { return element.getAttribute("class") ?? ""; }, set baseVal(value) { element.setAttribute("class", value); }, get animVal() { return this.baseVal; } }; }
+  get className() { const element = this; return { __proto__: SVGAnimatedString.prototype, get baseVal() { return element.getAttribute("class") ?? ""; }, set baseVal(value) { element.setAttribute("class", value); }, get animVal() { return this.baseVal; } }; }
   get ownerSVGElement() { return this.parentElement?.closest("svg") ?? null; }
   get viewportElement() { return this.ownerSVGElement; }
   get tabIndex() { return Number(this.getAttribute("tabindex") ?? -1); }

@@ -1852,6 +1852,14 @@ impl Node {
             .unwrap_or(crate::util::Point { x, y })
     }
 
+    /// Whether this node's box is positioned or floats, so that what is beside it goes on without it.
+    pub(crate) fn is_out_of_line(&self) -> bool {
+        self.primary_styles().is_some_and(|styles| {
+            let style = styles.get_box();
+            !style.display.is_none() && (style.float.is_floating() || matches!(style.position, Position::Absolute | Position::Fixed))
+        })
+    }
+
     /// Whether this node can act as an [`offset_parent`](Self::offset_parent) of `child`: a positioned
     /// element, `body`, or a table or a cell around one that is not positioned itself.
     pub(crate) fn is_offset_parent(&self, child: &Self) -> bool {

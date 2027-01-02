@@ -110,6 +110,12 @@ pub(crate) fn build_inline_layout_into(
     build_inline_children(&mut builder, boxes, nodes, root_node, scale);
 
     let (text, offset_map) = builder.build_into(&mut text_layout.layout);
+    // A box stands after the space that was before it, when what follows kept that space.
+    for one in boxes.iter_mut() {
+        if one.kind == (InlineLayoutBoxKind::Absolute { has_space: true }) && text[one.text_index..].starts_with(' ') {
+            one.text_index += 1;
+        }
+    }
     text_layout.text = text;
     text_layout.offset_map = offset_map;
     return;
@@ -222,8 +228,9 @@ pub(crate) fn build_inline_layout_into(
                             .unwrap_or(PositionProperty::Static);
                         let float = style.map(|s| s.clone_float()).unwrap_or(Float::None);
                         let (kind, text_index) = if position.is_absolutely_positioned() {
+                            let has_space = builder.has_pending_whitespace();
                             (
-                                InlineLayoutBoxKind::Absolute,
+                                InlineLayoutBoxKind::Absolute { has_space },
                                 builder.push_out_of_flow_box(id),
                             )
                         } else if cfg!(feature = "floats") && float.is_floating() {

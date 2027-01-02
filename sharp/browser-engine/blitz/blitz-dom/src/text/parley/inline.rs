@@ -7,7 +7,8 @@ use super::TextBrush;
 pub(crate) enum InlineLayoutBoxKind {
     Inline,
     Floated,
-    Absolute,
+    /// `has_space` says that white space was before it.
+    Absolute { has_space: bool },
 }
 
 #[derive(Clone, Copy)]
