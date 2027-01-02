@@ -1,0 +1,34 @@
+namespace Sharp.Cloud.Aws;
+
+import Sharp.Security.Hash;
+import Sharp.Time.Clock;
+
+// The token of an RDS or Aurora database that takes IAM authentication, which is its password for 15 minutes.
+public static class AwsRdsAuth
+{
+    private const int EXPIRES = 900;
+
+    public static string token(
+        string host,
+        int port,
+        string user,
+        string region,
+        AwsCredentials credentials,
+        Clock clock,
+    ) {
+        const address = `${host}:${port}`;
+        const List<[string name, string value]> query = [["Action", "connect"], ["DBUser", user]];
+        const signed =
+            new AwsSignature(credentials, region, "rds-db").presigned(
+                "GET",
+                "/",
+                query,
+                [["host", address]],
+                Hash.sha256("".toBytes()),
+                clock.now(),
+                AwsRdsAuth.EXPIRES,
+            );
+
+        return `${address}/?${signed}`;
+    }
+}

@@ -1,0 +1,44 @@
+namespace Sharp.Cloud.Aws;
+
+import Sharp.Security.Secret;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public final class AwsRdsAuthTests
+{
+    private const string QUERY = "Action=connect&DBUser=app&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Frds-db%2Faws4_request&X-Amz-Date=20130524T000000Z&X-Amz-Expires=900";
+
+    [Test]
+    public void theTokenIsAPresignedConnectRequestWithoutItsScheme()
+    {
+        const token =
+            AwsRdsAuth.token(
+                "prod.rds.amazonaws.com",
+                5432,
+                "app",
+                "us-east-1",
+                AwsFixtures.credentials(),
+                AwsFixtures.clock(),
+            );
+
+        Expect.that(
+            token
+            == `prod.rds.amazonaws.com:5432/?${AwsRdsAuthTests.QUERY}&X-Amz-SignedHeaders=host&X-Amz-Signature=df12b32b3d7dad10e8528718d1f38506a4b19957f81ece4785e063cdd802ba92`,
+        );
+    }
+
+    [Test]
+    public void aSessionTokenIsSignedIntoTheToken()
+    {
+        const credentials =
+            new AwsCredentials(AwsFixtures.KEY, new Secret<string>(AwsFixtures.SECRET), new Secret<string>("TOKEN+/="));
+
+        const token =
+            AwsRdsAuth.token("prod.rds.amazonaws.com", 5432, "app", "us-east-1", credentials, AwsFixtures.clock());
+
+        Expect.that(
+            token
+            == `prod.rds.amazonaws.com:5432/?${AwsRdsAuthTests.QUERY}&X-Amz-Security-Token=TOKEN%2B%2F%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=499a80f19aedf768c0929b166477f5252d3688be7205050d9e77d6d306eda934`,
+        );
+    }
+}
