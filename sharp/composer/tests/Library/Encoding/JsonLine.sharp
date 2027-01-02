@@ -1,0 +1,9 @@
+namespace Sharp.Tests.Encoding;
+
+internal struct JsonLine
+{
+    public JsonLine(
+        public string name { get; },
+        public int count { get; } = 1,
+    ) {}
+}

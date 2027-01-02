@@ -96,6 +96,7 @@ use mago_syntax::cst::PropertyHook;
 use mago_syntax::cst::PropertyHookBody;
 use mago_syntax::cst::PropertyHookConcreteBody;
 use mago_syntax::cst::PropertyItem;
+use mago_syntax::cst::Return;
 use mago_syntax::cst::Sequence;
 use mago_syntax::cst::Statement;
 use mago_syntax::cst::StringPart;
@@ -1049,6 +1050,8 @@ pub struct Declared {
     constructs: bool,
     /// Whether it declares a constructor with no statement, which leaves a promoted parameter's value as it arrives.
     empty_constructor: bool,
+    /// Whether the constructor it declares has a condition, which a call of it may fail.
+    conditional_constructor: bool,
     /// Whether building an object of the class has an effect, because a plain class it extends constructs it.
     impure_construction: bool,
     /// What `constructor()` gives of the constructor the class declares or inherits.
@@ -5519,6 +5522,7 @@ impl<'program, 'check> Front<'program, 'check> {
             base: None,
             constructs: false,
             empty_constructor: false,
+            conditional_constructor: false,
             impure_construction: false,
             reflected: None,
             members: Vec::new(),
@@ -6762,6 +6766,7 @@ impl<'program, 'check> Front<'program, 'check> {
         };
         let mut constructs = false;
         let mut empty_constructor = false;
+        let mut conditional_constructor = false;
         let mut abstract_fields = Vec::new();
         let mut override_properties = Vec::new();
         // Each parameter of an event is a property of it.
@@ -6901,6 +6906,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     constructs = true;
                     empty_constructor =
                         matches!(&method.body, MethodBody::Concrete(block) if block.statements.is_empty());
+                    conditional_constructor = method.condition.is_some();
                     constructor.optional = self.optional(method)?;
                     for parameter in &method.parameter_list.parameters {
                         if self.is_console(parameter) {
@@ -7083,6 +7089,7 @@ impl<'program, 'check> Front<'program, 'check> {
             base: None,
             constructs,
             empty_constructor,
+            conditional_constructor,
             impure_construction: mago_analyzer::effects::constructs_with_effect(
                 self.codebase,
                 self.codebase.class_key(word(self.checked.names().get(class.name))),
@@ -7375,6 +7382,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 base: None,
                 constructs: false,
                 empty_constructor: false,
+                conditional_constructor: false,
                 impure_construction: false,
                 reflected: None,
                 members: Vec::new(),
@@ -8660,7 +8668,35 @@ impl<'program, 'check> Front<'program, 'check> {
                 vec![mir::Statement::Return(Some(read))]
             }
             Code::Body(code) => match code {
-                MethodBody::Concrete(block) => self.statements(&mut body, block.statements.as_slice())?,
+                MethodBody::Concrete(block) => {
+                    let statements = self.statements(&mut body, block.statements.as_slice())?;
+                    let of_json = instance.class == b"sharp\\encoding\\json" && method.name == b"parse";
+                    let direct = match block.statements.last() {
+                        Some(Statement::Return(Return { value: Some(parse), .. })) if of_json => {
+                            self.direct_parse(&body, parse)
+                        }
+                        _ => None,
+                    };
+
+                    direct
+                        .map_or_else(Vec::new, |function| {
+                            let json = mir::Expression::Local(mir::Local(0));
+                            let built = body.temporary(Type::Object);
+                            let local = || mir::Expression::Local(built);
+
+                            vec![
+                                mir::Statement::Set(built, mir::Expression::Call(function, vec![json])),
+                                mir::Statement::If {
+                                    condition: mir::Expression::IsNull(Box::new(local())),
+                                    then: Vec::new(),
+                                    otherwise: vec![mir::Statement::Return(Some(local()))],
+                                },
+                            ]
+                        })
+                        .into_iter()
+                        .chain(statements)
+                        .collect()
+                }
                 MethodBody::Expression(arrow) if returns.is_some() => {
                     self.any_items.set(body.any_items);
                     let value = self.expression_as(&mut body, arrow.expression, returns)?;

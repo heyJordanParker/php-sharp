@@ -1,0 +1,14 @@
+namespace Sharp.Tests.Encoding;
+
+import Sharp.Time.Instant;
+
+internal class JsonPurchase
+{
+    public JsonPurchase(
+        public int id { get; },
+        public List<JsonLine> lines { get; },
+        public Instant? paid { get; },
+        public JsonPurchase? before { get; },
+        public Map<string, JsonLine> extras { get; } = [:],
+    ) {}
+}

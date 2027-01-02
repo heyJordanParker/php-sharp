@@ -31,6 +31,8 @@ use super::reflect::by_text;
 use crate::mir;
 use crate::mir::Type;
 
+mod direct;
+
 /// The parameters of a reader.
 const INPUT: mir::Local = mir::Local(0);
 const PATH: mir::Local = mir::Local(1);
@@ -608,6 +610,8 @@ impl Front<'_, '_> {
     ) -> Result<(), &'static str> {
         let reader = self.reader(tables, element, false, from)?;
         let held = element.kind();
+        // A `List` of a `T?` holds each element as a value of any type.
+        let slot = element.slot();
         let shaped = written.local(Type::Int);
         let asked = mir::Expression::Runtime("sharp_parse_kind", Type::Int, vec![local(INPUT)]);
         written.body.push(mir::Statement::Set(shaped, asked));
@@ -619,7 +623,7 @@ impl Front<'_, '_> {
             ),
             None => mir::Expression::Binary(mir::Binary::Less, Type::Int, Box::new(local(shaped)), Box::new(number(3))),
         };
-        let kind = table.map_or(Type::List(held.element()), |(kind, _)| kind);
+        let kind = table.map_or(Type::List(slot.element()), |(kind, _)| kind);
         let case = table.and_then(|(_, case)| case);
         let mut refused = Written { locals: Vec::new(), body: Vec::new() };
         refused.refuse(errors, expected, nothing(kind));
@@ -645,7 +649,7 @@ impl Front<'_, '_> {
 
                 mir::Expression::Table { key, values: held.element(), entries: Vec::new() }
             }
-            None => mir::Expression::List(held.element(), Vec::new()),
+            None => mir::Expression::List(slot.element(), Vec::new()),
         };
         written.body.push(mir::Statement::Set(out, empty));
 
@@ -672,6 +676,7 @@ impl Front<'_, '_> {
         // A collection of a `T?` that is no pointer holds each as a value of any type.
         let kept_value = match held {
             Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => mir::Expression::Boxed(held, Box::new(local(item))),
+            held if table.is_none() && slot != held => mir::Expression::Boxed(held, Box::new(local(item))),
             _ => local(item),
         };
         let key_reader = match case {

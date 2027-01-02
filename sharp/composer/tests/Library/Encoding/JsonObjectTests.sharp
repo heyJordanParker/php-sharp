@@ -1,0 +1,57 @@
+namespace Sharp.Tests.Encoding;
+
+import Sharp.Encoding.Json;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Sharp.Time.Instant;
+
+public final class JsonObjectTests
+{
+    [Test]
+    public void parseReadsTheFieldsOfAnObjectInAnyOrderPastUnknownKeys()
+    {
+        const order =
+            Json.parse<JsonPurchase>(
+                '{"note": {"id": [1, {}]}, "before": {"lines": [], "id": 1}, "lines": [{"count": 2, "name": "a"}, '
+                + '{"n\u0061me": "b", "x": null}], "paid": "2024-05-06T07:08:09Z", "id": 1, "id": 2}',
+            ).unwrap();
+
+        Expect.that(order.id == 2);
+        Expect.that(order.lines == [new JsonLine("a", 2), new JsonLine("b")]);
+        Expect.that(order.paid == Instant.parse("2024-05-06T07:08:09Z").unwrap());
+        Expect.that(order.extras.isEmpty());
+        Expect.that(order.before?.id == 1);
+        Expect.that(order.before?.paid == null);
+    }
+
+    [Test]
+    public void parseNamesEachPartOfAnObjectThatDoesNotFit()
+    {
+        for (const [json, problems] of [
+            '{"id": 1}': '{"lines":"missing"}',
+            '{"id": "1", "lines": [{"name": "a"}, {"count": 2}]}': ('{"id":"expected int, got string \'1\'","lines[1].name":"missing"}'),
+            '{"id": 1, "lines": [], "extras": {"a": {"name": 1}}}': ('{"extras[\\"a\\"].name":"expected string, got int 1"}'),
+            '[]': '{"id":"missing","lines":"missing"}',
+            '{"id": 1, "lines": []': '{"":"Syntax error"}',
+            '{"id": 1, "lines": [],}': '{"":"Syntax error"}',
+        ]) {
+            const read = Json.parse<JsonPurchase>(json);
+            const found = read is Result.Err(ParseError error) ? Json.encode(error.fields, escapeHtml: false) : "read";
+
+            Expect.that([found] == [problems]);
+        }
+    }
+
+    [Test]
+    public void parseKeepsEachNullOfAList()
+    {
+        const lines = Json.parse<List<JsonLine?>>('[null, {"name": "a"}]').unwrap();
+        const numbers = Json.parse<List<int?>>('[1, null]').unwrap();
+
+        Expect.that(lines.count() == 2);
+        Expect.that(lines[0] == null);
+        Expect.that(lines[1] == new JsonLine("a"));
+        Expect.that(numbers.count() == 2);
+        Expect.that(numbers[1] == null);
+    }
+}

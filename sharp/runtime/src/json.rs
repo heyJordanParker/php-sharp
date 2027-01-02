@@ -1,5 +1,7 @@
 //! ext/json's `json_encode` and `json_decode`, with objects decoded as arrays.
 
+mod pull;
+
 use crate::value::no_object_key;
 use std::borrow::Borrow;
 use std::cell::Cell;
