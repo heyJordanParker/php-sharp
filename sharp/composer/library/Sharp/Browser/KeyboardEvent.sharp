@@ -6,6 +6,9 @@ public final class KeyboardEvent : Event
 
     public string key => Dom.read("key");
 
+    /// The key that writes no character, or the space bar. None for a letter, a digit or a sign.
+    public NamedKey? namedKey => NamedKey.tryFrom(this.key);
+
     public string code => Dom.read("code");
 
     public bool repeat => Dom.read("repeat") == "true";

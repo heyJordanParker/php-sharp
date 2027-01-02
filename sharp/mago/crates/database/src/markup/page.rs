@@ -822,7 +822,9 @@ impl Writer<'_> {
 
             return format!("() => Forms.{send}({value})");
         }
-        let event = takes.as_ref().map_or_else(String::new, |class| format!("new {class}()"));
+        let event = takes
+            .as_ref()
+            .map_or_else(String::new, |class| format!("Dom.current{}()", class.rsplit('.').next().unwrap_or(class)));
         match (takes, waits) {
             (None, false) => value,
             (Some(_), false) => format!("() => ({value})({event})"),

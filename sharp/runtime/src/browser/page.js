@@ -3,6 +3,10 @@
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
 
+// What a click acts on with no handler, so the browser did it already.
+const acts =
+  'a[href], label, summary, select, textarea, input:not([type=submit], [type=button], [type=reset]), [popovertarget], [commandfor]';
+
 /** Starts the program `module`, which draws in `root`. A program that draws the whole page is given the document. */
 export const start = async (module, root = document, extend = undefined) => {
   // The nodes the program changes, by the numbers it gave them.
@@ -374,10 +378,16 @@ export const start = async (module, root = document, extend = undefined) => {
       if (link.origin !== location.origin || (link.target && link.target !== '_self') || link.hasAttribute('download')) return;
       if (link.hash && link.pathname + link.search === address()) return;
       event.preventDefault();
-      history.pushState(null, '', link.href);
-      go();
-      scrollTo(0, 0);
+      visit(link.href);
     });
+  };
+  const visit = (to, replaces) => {
+    const url = new URL(to, location);
+    if (url.protocol === 'javascript:') throw new Error(`The page was sent to ${to}, which runs script in it.`);
+    if (url.origin !== location.origin) return location.assign(url);
+    history[replaces ? 'replaceState' : 'pushState'](null, '', to);
+    go();
+    if (!replaces) scrollTo(0, 0);
   };
   // Shows the server's page of the address, for one the program has none for.
   const leave = async () => {
@@ -556,6 +566,7 @@ export const start = async (module, root = document, extend = undefined) => {
       throw new Error(read(at, length));
     },
     now: () => performance.now(),
+    epoch: () => Date.now(),
     random: () => Math.random(),
     write_number: (number, digits, out) => {
       const text = encoder.encode(number.toExponential(digits ? digits - 1 : undefined).replace('e+', 'e'));
@@ -688,6 +699,10 @@ export const start = async (module, root = document, extend = undefined) => {
     leave: () => {
       leave();
     },
+    navigate: (at, length, replaces) => {
+      const to = read(at, length);
+      queueMicrotask(() => visit(to, replaces));
+    },
     // An element in an app with no package from npm: `v 12.focus` calls its method, and `g 12.value` reads it.
     element: (node) => node,
     ask: (at, length) => {
@@ -732,6 +747,23 @@ export const start = async (module, root = document, extend = undefined) => {
       return program;
     },
   });
+  // What somebody does before the program is there, which it hears once it is.
+  const early = [];
+  const heard = ['click', 'input', 'change', 'submit'];
+  const keep = (event) => {
+    if (event.type === 'submit') {
+      event.preventDefault();
+      // The click that sent the form sends it again.
+      if (early.at(-1)?.type === 'click' && event.submitter?.contains(early.at(-1).target)) return;
+    }
+    early.push(event);
+  };
+  const replay = ({ type, target, submitter }) => {
+    if (type === 'submit') target.requestSubmit(submitter);
+    else if (type !== 'click') target.dispatchEvent(new Event(type, { bubbles: true }));
+    else if (!target.closest(acts)) target.click();
+  };
+  if (root === document) for (const type of heard) addEventListener(type, keep, true);
   const { instance } = await WebAssembly.instantiateStreaming(module, { sharp: { ...imports, ...extended?.imports } });
   program = instance.exports;
   memory = program.memory;
@@ -744,5 +776,7 @@ export const start = async (module, root = document, extend = undefined) => {
     travel();
   }
   program.sharp_main();
+  for (const type of heard) removeEventListener(type, keep, true);
+  for (const event of early) if (event.target.isConnected) replay(event);
   if (root !== document) extended?.ready();
 };

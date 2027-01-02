@@ -57,6 +57,7 @@
 - A PHP# developer can have the build refuse a method that reads a table and then writes it outside a transaction. (not built)
 - A PHP# developer can compile a project.
 - A PHP# developer can write a page that runs in the browser as WebAssembly.
+- A PHP# developer can open another page from the code of a page.
 - A PHP# developer can have Tailwind build an app's stylesheet.
 - A PHP# developer can have a project checked and compiled again after each save.
 - A PHP# developer can format a project.

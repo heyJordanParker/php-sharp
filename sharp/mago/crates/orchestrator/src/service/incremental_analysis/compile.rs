@@ -3459,7 +3459,13 @@ impl IncrementalAnalysisService {
 
         let sharp = self.sharp_files();
         let files: Vec<&Arc<File>> = sharp.iter().filter(|file| selected(file)).collect();
-        let (errors, _) = self.errors(|issues| issues);
+        // A program of a part of an app leaves out code that used the rest, so nothing unused there is a mistake.
+        let parts: HashSet<FileId> = sharp.iter().filter(|file| !file.is_application).map(|file| file.id).collect();
+        let is_unused = |issue: &Issue| {
+            issue.code.as_deref().is_some_and(|code| code.starts_with("unused-") || code.starts_with("write-only-"))
+                && issue.primary_span().is_some_and(|span| parts.contains(&span.file_id))
+        };
+        let (errors, _) = self.errors(|issues| issues.into_iter().filter(|issue| !is_unused(issue)).collect());
         let effects = self.effects_over(self.declarations_name());
         let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let forms = InlineForms::default();

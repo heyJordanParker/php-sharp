@@ -12565,7 +12565,7 @@ Write `@if`, `@for` and `@match` around markup.
 
 Write `@rendermode InteractiveWebAssembly` as a page's first line to run it in the browser too.
 
-The server draws every page, so each one shows before any program loads. A page with that line then goes on in the browser, where PHP# runs as WebAssembly. An event runs a method of the page, the page is drawn again, and only what changed in it is written. A link to another such page shows it with no reload, and a link to a page without the line loads it from the server.
+The server draws every page, so each one shows before any program loads. A page with that line then goes on in the browser, where PHP# runs as WebAssembly. An event runs a method of the page, the page is drawn again, and only what changed in it is written. What somebody types, clicks or sends before the program has loaded runs once it has. A link to another such page shows it with no reload, and a link to a page without the line loads it from the server.
 
 <!-- example page-orders
 namespace App.Orders;
@@ -12695,12 +12695,13 @@ module
 }
 ```
 
-- **`@on` and an event's name runs a function,** as `@onclick=@this.add` does. The function takes nothing or the event, and it can be `async`. Every event of the HTML standard has one. An event in a view that no page in the browser shows is a compile error.
+- **`@on` and an event's name runs a function,** as `@onclick=@this.add` does. The function takes nothing or the event, and it can be `async`. Every event of the HTML standard has one. A `KeyboardEvent` names the key that was pressed, as `typed.namedKey == NamedKey.Enter`. An event in a view that no page in the browser shows is a compile error.
 - **`@bind` ties a field to a property,** a `string`, an `int`, a `bool` or an enum whose cases have values. A check box gives the `bool`, and a radio button or a `select` the value that is picked.
 - **`@await (const x = call) { } loading { } catch { }` shows what a call gives.** The server waits for it and sends the page whole. In the browser the call runs again when what it takes changes, and the old rows stay until the new ones come. With `let`, the page can change the value before the server answers.
 - **A call of a method that `Routes` maps becomes a request in the browser.** `query` maps one that reads, and `command` one that changes something. After a command, every `@await` on the page reads again. Any other class the page uses runs in the browser itself, and a scoped one is kept until the tab closes.
 - **Any class can map the routes of its pages,** once `main` hands it the request, as `this.orders.map(context)` does.
 - **A page that gets to what only the server has is refused.** For a service's method that no route maps, the error is "The browser runs `OrdersPage`, which calls `OrderDesk.find`, and no route maps that." A class that reads a file is refused the same way: "The browser runs `OrderDesk.all`, which calls `SystemFiles.read`, and only the server has that."
+- **`NavigationManager.navigateTo(url)` opens another page from code,** as `NavigationManager.navigateTo(OrderPaths.order.link(new OrderRoute(id)))` does once an order is added. With `replace: true` the new address takes the place of the old one, so Back goes to the page before both: a search that keeps its text in the address calls it that way.
 - **`@key` says which row is which** when a list changes its order, so a field in a row keeps its text and its cursor.
 - **`@attach` runs a function with the element** once it is on the page, as `@attach=@((Element dialog) => { dialog.showModal(); })` opens a dialog.
 

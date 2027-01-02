@@ -386,6 +386,7 @@ pub(crate) fn page(name: &[u8]) -> Option<&'static str> {
         b"route" => "sharp_page_route",
         b"written" => "sharp_page_written",
         b"leave" => "sharp_page_leave",
+        b"navigate" => "sharp_page_navigate",
         b"attaches" => "sharp_page_attaches",
         b"attach" => "sharp_page_attach",
         b"leaves" => "sharp_page_leaves",

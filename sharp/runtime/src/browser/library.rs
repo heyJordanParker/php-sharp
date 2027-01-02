@@ -10,6 +10,12 @@ use crate::url;
 use crate::value::Text;
 use crate::words::Words;
 
+#[link(wasm_import_module = "sharp")]
+unsafe extern "C" {
+    /// Milliseconds since 1970.
+    safe fn epoch() -> f64;
+}
+
 /// What a page calls each function by, and what runs it on the values it is given.
 macro_rules! functions {
     ($($symbol:ident($($value:ident),*) => $gives:expr;)*) => {
@@ -42,6 +48,11 @@ functions! {
         let found = string::strrpos(&bytes(&text), &bytes(&needle), 0).ok().flatten();
 
         found.map_or(Mixed::Bool(false), Mixed::Int)
+    };
+    sharp_php_microtime_0() => {
+        let micros = (epoch() * 1000.0) as i64;
+
+        written(format!("0.{:06}00 {}", micros % 1_000_000, micros / 1_000_000).into_bytes())
     };
     sharp_php_strrev_1(text) => written(string::strrev(&bytes(&text)));
     sharp_php_str_split_2(text, length) => {

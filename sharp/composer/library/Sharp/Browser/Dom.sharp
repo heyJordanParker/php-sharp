@@ -12,6 +12,13 @@ internal static class Dom
 
     internal static void stop() {}
 
+    internal static void navigate(string address, bool replaces)
+    {
+        throw new BrowserOnlyException(
+            `\`NavigationManager.navigateTo\` was called for ${address} on the server, and only the browser goes to another page. Call it from what an event runs.`,
+        );
+    }
+
     internal static string json(Any? value) => "{}";
 
     internal static string ask(string text)

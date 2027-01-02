@@ -1063,6 +1063,13 @@ fn a_page_changes_what_it_shows_after_an_await() {
 }
 
 #[test]
+fn a_page_opens_another_from_what_an_event_runs() {
+    let page = "@rendermode InteractiveWebAssembly\n@import Sharp.Browser.KeyboardEvent;\n@import Sharp.Browser.NamedKey;\n@import Sharp.Browser.NavigationManager;\n@import Sharp.Net.Url;\n<input aria-label=\"Search\" @onkeydown=@((KeyboardEvent typed) => {\n    if (typed.namedKey == NamedKey.Enter) {\n        NavigationManager.navigateTo(Url.parse(\"/orders\").unwrap(), replace: true);\n    }\n})>\n";
+
+    assert_eq!(component_errors("Link.sharphtml", "<p>x</p>\n", page), Vec::<String>::new());
+}
+
+#[test]
 fn a_page_names_its_render_mode_first() {
     let first = "@* Shows the time. *@\n@rendermode InteractiveWebAssembly\n<p>x</p>\n";
     let later = "<p>x</p>\n@rendermode InteractiveWebAssembly\n";

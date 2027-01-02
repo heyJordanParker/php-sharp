@@ -89,6 +89,8 @@ public static class Dom
 
     public static extern void leave();
 
+    public static extern void navigate(string address, bool replaces);
+
     public static extern bool attaches(int slot);
 
     public static extern void attach(int slot, Function<void()> run);
@@ -164,6 +166,12 @@ public static class Dom
             Dom.run(draw);
         }
     }
+
+    public static Event currentEvent() => new Event();
+
+    public static KeyboardEvent currentKeyboardEvent() => new KeyboardEvent();
+
+    public static MouseEvent currentMouseEvent() => new MouseEvent();
 
     public static string typed() => Dom.event("target.value");
 

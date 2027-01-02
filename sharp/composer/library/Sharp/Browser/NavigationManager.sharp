@@ -1,0 +1,11 @@
+namespace Sharp.Browser;
+
+import Sharp.Net.Url;
+
+public static class NavigationManager
+{
+    public static void navigateTo(Url url, bool replace = false)
+    {
+        Dom.navigate(url.toString(), replace);
+    }
+}

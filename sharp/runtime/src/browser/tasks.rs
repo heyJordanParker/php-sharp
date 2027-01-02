@@ -23,6 +23,9 @@ unsafe extern "C" {
     safe fn fail(text: *const u8, length: usize);
     /// Shows the server's page of the address, which no page of the program is at.
     safe fn leave();
+    /// Goes to the address once the code that runs has ended, in place of this one in the browser's history if it
+    /// `replaces`.
+    safe fn navigate(text: *const u8, length: usize, replaces: bool);
     /// Sends the request, which [`sharp_answer`] answers under its number.
     safe fn request(number: u32, text: *const u8, length: usize);
     /// Writes what the event that is handled now holds under a name where [`sharp_reserve`] says, and gives how long it
@@ -267,6 +270,11 @@ pub extern "C" fn sharp_page_written(text: ManuallyDrop<Text>) -> Text {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_page_leave() {
     leave();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_navigate(address: ManuallyDrop<Text>, replaces: bool) {
+    navigate(address.as_ptr(), address.len(), replaces);
 }
 
 /// Forgets the page, since the browser shows one of the server's.

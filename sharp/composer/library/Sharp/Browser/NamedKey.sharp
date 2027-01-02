@@ -1,0 +1,38 @@
+namespace Sharp.Browser;
+
+public enum NamedKey : string
+{
+    case Enter = "Enter";
+    case Escape = "Escape";
+    case Tab = "Tab";
+    case Space = " ";
+    case Backspace = "Backspace";
+    case Delete = "Delete";
+    case Insert = "Insert";
+    case ArrowUp = "ArrowUp";
+    case ArrowDown = "ArrowDown";
+    case ArrowLeft = "ArrowLeft";
+    case ArrowRight = "ArrowRight";
+    case Home = "Home";
+    case End = "End";
+    case PageUp = "PageUp";
+    case PageDown = "PageDown";
+    case Shift = "Shift";
+    case Control = "Control";
+    case Alt = "Alt";
+    case Meta = "Meta";
+    case CapsLock = "CapsLock";
+    case ContextMenu = "ContextMenu";
+    case F1 = "F1";
+    case F2 = "F2";
+    case F3 = "F3";
+    case F4 = "F4";
+    case F5 = "F5";
+    case F6 = "F6";
+    case F7 = "F7";
+    case F8 = "F8";
+    case F9 = "F9";
+    case F10 = "F10";
+    case F11 = "F11";
+    case F12 = "F12";
+}
