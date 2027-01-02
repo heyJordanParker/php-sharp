@@ -1,0 +1,14 @@
+namespace Sharp.Cloud.Aws;
+
+import Sharp.Encoding.JsonValue;
+
+// The lists are read apart, because a list of structs inside a struct does not parse natively yet.
+internal struct AwsSentBatch
+{
+    public AwsSentBatch(
+        [Key("Successful")]
+        public JsonValue? successful { get; },
+        [Key("Failed")]
+        public JsonValue? failed { get; },
+    ) {}
+}

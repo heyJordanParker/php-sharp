@@ -1,0 +1,11 @@
+namespace Sharp.Cloud.Aws;
+
+internal struct AwsBatchEntry
+{
+    public AwsBatchEntry(
+        [Key("Id")]
+        public string id { get; },
+        [Key("MessageId")]
+        public string messageId { get; },
+    ) {}
+}

@@ -1,0 +1,180 @@
+namespace Sharp.Cloud.Aws;
+
+import Sharp.Encoding.Json;
+import Sharp.Encoding.JsonValue;
+import Sharp.Net.Http;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+// One Amazon SQS queue, standard or FIFO, over the JSON protocol.
+public final class AwsSqsClient
+{
+    private const int MOST_IN_BATCH = 10;
+
+    private const int LONGEST_WAIT = 20;
+
+    private AwsService service;
+
+    public AwsSqsClient(
+        Http http,
+        Clock clock,
+        string region,
+        AwsCredentials|AwsCredentialProvider credentials,
+        private string queueUrl,
+    ) {
+        this.service = new AwsService(http, clock, AwsCredentialProvider.of(credentials), region, "sqs");
+    }
+
+    // The id SQS gave the message. A FIFO queue takes the message group, and the deduplication id unless the queue
+    // deduplicates by content.
+    public async Result<string, AwsError> send(
+        string body,
+        int delaySeconds = 0,
+        string? messageGroupId = null,
+        string? messageDeduplicationId = null,
+    ) {
+        Map<string, Any> request = ["QueueUrl": this.queueUrl, "MessageBody": body];
+        if (delaySeconds > 0) {
+            request["DelaySeconds"] = delaySeconds;
+        }
+        if (messageGroupId != null) {
+            request["MessageGroupId"] = messageGroupId;
+        }
+        if (messageDeduplicationId != null) {
+            request["MessageDeduplicationId"] = messageDeduplicationId;
+        }
+        const answer = try await this.call("SendMessage", request);
+
+        return Json.parse<AwsSentMessage>(answer).ok() is AwsSentMessage sent
+            ? Result.Ok(sent.messageId)
+            : Result.Err(AwsError.Malformed("SQS gave no message id"));
+    }
+
+    // The ids SQS gave the messages, in the order of the entries. Each entry holds its body, its message group and its
+    // deduplication id, the last two null on a standard queue.
+    public async Result<List<string>, AwsError> sendBatch(List<
+        [string body, string? messageGroupId, string? messageDeduplicationId]
+    > entries)
+    {
+        if (entries.isEmpty() || entries.count() > AwsSqsClient.MOST_IN_BATCH) {
+            throw new ArgumentOutOfRangeException(
+                "entries",
+                `AwsSqsClient.sendBatch: there are ${entries.count()} entries, and a batch holds 1 to 10`,
+            );
+        }
+        List<Map<string, string>> sending = [];
+        for (const [index, entry] of entries.entries()) {
+            Map<string, string> item = ["Id": `${index}`, "MessageBody": entry.body];
+            if (entry.messageGroupId is string group) {
+                item["MessageGroupId"] = group;
+            }
+            if (entry.messageDeduplicationId is string deduplication) {
+                item["MessageDeduplicationId"] = deduplication;
+            }
+            sending.add(item);
+        }
+        const answer = try await this.call("SendMessageBatch", ["QueueUrl": this.queueUrl, "Entries": sending]);
+        if (Json.parse<AwsSentBatch>(answer).ok() is not AwsSentBatch sent) {
+            return Result.Err(AwsError.Malformed("SQS gave no list of sent messages"));
+        }
+        List<AwsBatchFailure>? failures =
+            sent.failed is JsonValue failed ? Json.parse<List<AwsBatchFailure>>(Json.encode(failed)).ok() : null;
+        if (failures != null && failures.isNotEmpty()) {
+            return Result.Err(AwsError.Refused(400, failures[0].code, failures[0].message ?? "no message"));
+        }
+        List<AwsBatchEntry>? items =
+            sent.successful is JsonValue successful
+                ? Json.parse<List<AwsBatchEntry>>(Json.encode(successful)).ok()
+                : null;
+        Map<string, string> ids = [:];
+        for (const item of items ?? []) {
+            ids[item.id] = item.messageId;
+        }
+        List<string> sentIds = [];
+        for (const [index, entry] of entries.entries()) {
+            const id = ids.get(`${index}`);
+            if (id == null) {
+                return Result.Err(AwsError.Malformed(`SQS gave no message id for entry ${index}`));
+            }
+            sentIds.add(id);
+        }
+
+        return Result.Ok(sentIds);
+    }
+
+    // Up to `maximum` messages, waiting up to `waitSeconds` for one, as SQS's long polling does. Each one is hidden from
+    // other receivers for `visibilityTimeoutSeconds`, or else the queue's own timeout.
+    public async Result<List<SqsMessage>, AwsError> receive(
+        int maximum = 1,
+        int waitSeconds = 20,
+        int? visibilityTimeoutSeconds = null,
+    ) {
+        if (maximum < 1 || maximum > AwsSqsClient.MOST_IN_BATCH) {
+            throw new ArgumentOutOfRangeException(
+                "maximum",
+                `AwsSqsClient.receive: maximum is ${maximum}, and it must be from 1 to 10`,
+            );
+        }
+        if (waitSeconds < 0 || waitSeconds > AwsSqsClient.LONGEST_WAIT) {
+            throw new ArgumentOutOfRangeException(
+                "waitSeconds",
+                `AwsSqsClient.receive: waitSeconds is ${waitSeconds}, and it must be from 0 to 20`,
+            );
+        }
+        Map<string, Any> request =
+            ["QueueUrl": this.queueUrl, "MaxNumberOfMessages": maximum, "WaitTimeSeconds": waitSeconds];
+        if (visibilityTimeoutSeconds != null) {
+            request["VisibilityTimeout"] = visibilityTimeoutSeconds;
+        }
+        const answer = try await this.call("ReceiveMessage", request, Duration.ofSeconds(waitSeconds + 5));
+
+        if (Json.parse<AwsReceivedMessages>(answer).ok() is not AwsReceivedMessages received) {
+            return Result.Err(AwsError.Malformed("SQS gave no list of messages"));
+        }
+        if (received.messages is not JsonValue messages) {
+            List<SqsMessage> none = [];
+
+            return Result.Ok(none);
+        }
+
+        List<SqsMessage>? list = Json.parse<List<SqsMessage>>(Json.encode(messages)).ok();
+
+        return list == null
+            ? Result.Err(AwsError.Malformed("SQS gave a list of messages this library can't read"))
+            : Result.Ok(list);
+    }
+
+    // Deletes the message of the receipt. A receipt that a later receive replaced, or whose visibility timeout ended, is
+    // refused, so a slow consumer never deletes a message another one holds.
+    public async Result<bool, AwsError> delete(string receiptHandle)
+    {
+        try await this.call("DeleteMessage", ["QueueUrl": this.queueUrl, "ReceiptHandle": receiptHandle]);
+
+        return Result.Ok(true);
+    }
+
+    public async Result<bool, AwsError> changeVisibility(string receiptHandle, int visibilityTimeoutSeconds)
+    {
+        try await this.call("ChangeMessageVisibility", [
+            "QueueUrl": this.queueUrl,
+            "ReceiptHandle": receiptHandle,
+            "VisibilityTimeout": visibilityTimeoutSeconds,
+        ]);
+
+        return Result.Ok(true);
+    }
+
+    private async Result<string, AwsError> call(string action, Map<string, Any> request, Duration? timeout = null)
+    {
+        const answer =
+            try await this.service.send(
+                "/",
+                "application/x-amz-json-1.0",
+                Json.encode(request).toBytes(),
+                `AmazonSQS.${action}`,
+                timeout,
+            );
+
+        return Result.Ok(answer.body.toText());
+    }
+}

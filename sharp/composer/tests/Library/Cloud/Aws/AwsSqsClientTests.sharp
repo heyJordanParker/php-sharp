@@ -1,0 +1,306 @@
+namespace Sharp.Cloud.Aws;
+
+import Sharp.Encoding.Json;
+import Sharp.Net.Http;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpResponse;
+import Sharp.Testing.Expect;
+import Sharp.Testing.FakeEnvironment;
+import Sharp.Testing.FakeHttp;
+import Sharp.Testing.Test;
+import Sharp.Time.Duration;
+
+public final class AwsSqsClientTests
+{
+    private const string QUEUE = "https://sqs.us-east-1.amazonaws.com/123456789012/jobs";
+
+    [Test]
+    public async void aMessageGoesToItsQueueSignedWithSigV4()
+    {
+        const http = new FakeHttp([AwsFixtures.json("{\"MessageId\":\"id-1\"}")]);
+
+        const id = (await AwsSqsClientTests.client(http).send("hello")).unwrap();
+
+        Expect.that(id == "id-1");
+        Expect.that(http.sent.count() == 1);
+        const request = http.sent[0];
+        Expect.that(request.method == HttpMethod.Post);
+        Expect.that(request.url == "https://sqs.us-east-1.amazonaws.com/");
+        Expect.that(request.headers["content-type"] == "application/x-amz-json-1.0");
+        Expect.that(request.headers["x-amz-target"] == "AmazonSQS.SendMessage");
+        Expect.that(request.body?.toText() == `{"QueueUrl":"${AwsSqsClientTests.QUEUE}","MessageBody":"hello"}`);
+        Expect.that(
+            AwsFixtures.authorization(request)
+            == "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/sqs/aws4_request, SignedHeaders=content-type;host;x-amz-date;x-amz-target, Signature=6fa39d57e21205146959feb4a99678c90c60cbdc71ae5bd6577d95794c0e385b",
+        );
+    }
+
+    [Test]
+    public async void aFifoMessageCarriesItsGroupAndItsDeduplicationId()
+    {
+        const http = new FakeHttp([AwsFixtures.json("{\"MessageId\":\"id-1\"}")]);
+
+        (await AwsSqsClientTests.client(http).send(
+            "hello",
+            messageGroupId: "orders",
+            messageDeduplicationId: "order-7",
+        )).unwrap();
+
+        Expect.that(
+            http.sent[0].body?.toText()
+            == `{"QueueUrl":"${AwsSqsClientTests.QUEUE}","MessageBody":"hello","MessageGroupId":"orders","MessageDeduplicationId":"order-7"}`,
+        );
+    }
+
+    [Test]
+    public async void aDelayedMessageCarriesItsDelay()
+    {
+        const http = new FakeHttp([AwsFixtures.json("{\"MessageId\":\"id-1\"}")]);
+
+        (await AwsSqsClientTests.client(http).send("hello", delaySeconds: 30)).unwrap();
+
+        Expect.that(
+            http.sent[0].body?.toText()
+            == `{"QueueUrl":"${AwsSqsClientTests.QUEUE}","MessageBody":"hello","DelaySeconds":30}`,
+        );
+    }
+
+    [Test]
+    public async void aBatchGivesTheIdsInTheOrderOfItsEntries()
+    {
+        const http =
+            new FakeHttp([
+                AwsFixtures.json(
+                    "{\"Successful\":[{\"Id\":\"1\",\"MessageId\":\"id-b\"},{\"Id\":\"0\",\"MessageId\":\"id-a\"}]}",
+                ),
+            ]);
+
+        const ids =
+            (await AwsSqsClientTests.client(http).sendBatch([
+                ["a", "orders", "one"],
+                ["b", "orders", "two"],
+            ])).unwrap();
+
+        Expect.that(ids == ["id-a", "id-b"]);
+        Expect.that(http.sent[0].headers["x-amz-target"] == "AmazonSQS.SendMessageBatch");
+        Expect.that(AwsFixtures.sameJson(
+            http.sent[0].body?.toText() ?? "",
+            `{"QueueUrl":"${AwsSqsClientTests.QUEUE}","Entries":[{"Id":"0","MessageBody":"a","MessageGroupId":"orders","MessageDeduplicationId":"one"},{"Id":"1","MessageBody":"b","MessageGroupId":"orders","MessageDeduplicationId":"two"}]}`,
+        ));
+    }
+
+    [Test]
+    public async void aBatchWithAFailedEntryIsRefused()
+    {
+        const http =
+            new FakeHttp([
+                AwsFixtures.json(
+                    "{\"Successful\":[{\"Id\":\"0\",\"MessageId\":\"id-a\"}],\"Failed\":[{\"Id\":\"1\",\"Code\":\"InvalidParameterValue\",\"Message\":\"bad body\",\"SenderFault\":true}]}",
+                ),
+            ]);
+
+        const failure =
+            AwsFixtures.failure(await AwsSqsClientTests.client(http).sendBatch([["a", null, null], ["b", null, null]]));
+
+        Expect.that(failure?.message == "AWS refused the request with 400, InvalidParameterValue: bad body");
+    }
+
+    [Test(arguments: [0, 11])]
+    public async void aBatchHoldsOneToTenEntries(int count)
+    {
+        List<[string body, string? messageGroupId, string? messageDeduplicationId]> entries = [];
+        for (const index of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) {
+            if (entries.count() < count) {
+                entries.add([`m${index}`, null, null]);
+            }
+        }
+        string? thrown = null;
+
+        try {
+            (await AwsSqsClientTests.client(new FakeHttp([])).sendBatch(entries)).unwrap();
+        } catch (ArgumentOutOfRangeException failure) {
+            thrown = failure.getMessage();
+        }
+
+        Expect.that(thrown != null && thrown.contains(`there are ${count} entries`));
+    }
+
+    [Test]
+    public async void receiveWaitsForMessagesAsLongAsItIsTold()
+    {
+        const http =
+            new FakeHttp([
+                AwsFixtures.json(
+                    "{\"Messages\":[{\"MessageId\":\"m-1\",\"ReceiptHandle\":\"handle-1\",\"Body\":\"hello\",\"MD5OfBody\":\"x\"},{\"MessageId\":\"m-2\",\"ReceiptHandle\":\"handle-2\",\"Body\":\"again\"}]}",
+                ),
+            ]);
+
+        List<SqsMessage> messages = (await AwsSqsClientTests.client(http).receive()).unwrap();
+
+        Expect.that(messages.count() == 2);
+        Expect.that(
+            Json.encode(messages)
+            == "[{\"MessageId\":\"m-1\",\"ReceiptHandle\":\"handle-1\",\"Body\":\"hello\"},{\"MessageId\":\"m-2\",\"ReceiptHandle\":\"handle-2\",\"Body\":\"again\"}]",
+        );
+        const request = http.sent[0];
+        Expect.that(request.headers["x-amz-target"] == "AmazonSQS.ReceiveMessage");
+        Expect.that(
+            request.body?.toText()
+            == `{"QueueUrl":"${AwsSqsClientTests.QUEUE}","MaxNumberOfMessages":1,"WaitTimeSeconds":20}`,
+        );
+        Expect.that(request.timeout == Duration.ofSeconds(25));
+        Expect.that(
+            AwsFixtures.authorization(request)
+            == "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/sqs/aws4_request, SignedHeaders=content-type;host;x-amz-date;x-amz-target, Signature=f19b39e1c0c64bd2cb70711e3be735e3b01a640ae611e1a5ab27f707e47bf3ea",
+        );
+    }
+
+    [Test]
+    public async void receiveTakesAVisibilityTimeoutAndAShorterWait()
+    {
+        const http = new FakeHttp([AwsFixtures.json("{}")]);
+
+        const messages = (await AwsSqsClientTests.client(http).receive(10, 0, 120)).unwrap();
+
+        Expect.that(messages.count() == 0);
+        Expect.that(
+            http.sent[0].body?.toText()
+            == `{"QueueUrl":"${AwsSqsClientTests.QUEUE}","MaxNumberOfMessages":10,"WaitTimeSeconds":0,"VisibilityTimeout":120}`,
+        );
+        Expect.that(http.sent[0].timeout == Duration.ofSeconds(5));
+    }
+
+    [Test(arguments: [0, 11])]
+    public async void receiveRefusesAnAmountSqsDoesNotTake(int maximum)
+    {
+        bool refused = false;
+
+        try {
+            (await AwsSqsClientTests.client(new FakeHttp([])).receive(maximum)).unwrap();
+        } catch (ArgumentOutOfRangeException failure) {
+            refused = true;
+        }
+
+        Expect.that(refused);
+    }
+
+    [Test(arguments: [1, 21])]
+    public async void receiveRefusesAWaitSqsDoesNotTake(int waitSeconds)
+    {
+        bool refused = false;
+
+        try {
+            (await AwsSqsClientTests.client(new FakeHttp([])).receive(
+                1,
+                waitSeconds == 1 ? 0 - waitSeconds : waitSeconds,
+            )).unwrap();
+        } catch (ArgumentOutOfRangeException failure) {
+            refused = true;
+        }
+
+        Expect.that(refused);
+    }
+
+    [Test]
+    public async void deleteSendsTheReceiptHandle()
+    {
+        const http = new FakeHttp([AwsFixtures.json("{}")]);
+
+        (await AwsSqsClientTests.client(http).delete("handle-1")).unwrap();
+
+        Expect.that(http.sent[0].headers["x-amz-target"] == "AmazonSQS.DeleteMessage");
+        Expect.that(
+            http.sent[0].body?.toText() == `{"QueueUrl":"${AwsSqsClientTests.QUEUE}","ReceiptHandle":"handle-1"}`,
+        );
+        Expect.that(
+            AwsFixtures.authorization(http.sent[0])
+            == "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/sqs/aws4_request, SignedHeaders=content-type;host;x-amz-date;x-amz-target, Signature=de284be75bd24fee86b7e6927a5424c5bdeb47c3d726f7907236b1dc6d9d4c78",
+        );
+    }
+
+    [Test]
+    public async void aReceiptAnotherReceiveReplacedIsRefusedOnDelete()
+    {
+        const http =
+            new FakeHttp([
+                AwsFixtures.json(
+                    "{\"__type\":\"com.amazonaws.sqs#ReceiptHandleIsInvalid\",\"message\":\"The receipt handle has expired.\"}",
+                    400,
+                ),
+            ]);
+
+        const failure = AwsFixtures.failure(await AwsSqsClientTests.client(http).delete("old-handle"));
+
+        Expect.that(
+            failure?.message
+            == "AWS refused the request with 400, ReceiptHandleIsInvalid: The receipt handle has expired.",
+        );
+    }
+
+    [Test]
+    public async void changeVisibilitySendsTheReceiptHandleAndTheTimeout()
+    {
+        const http = new FakeHttp([AwsFixtures.json("{}")]);
+
+        (await AwsSqsClientTests.client(http).changeVisibility("handle-1", 300)).unwrap();
+
+        Expect.that(http.sent[0].headers["x-amz-target"] == "AmazonSQS.ChangeMessageVisibility");
+        Expect.that(
+            http.sent[0].body?.toText()
+            == `{"QueueUrl":"${AwsSqsClientTests.QUEUE}","ReceiptHandle":"handle-1","VisibilityTimeout":300}`,
+        );
+    }
+
+    [Test]
+    public async void aQueueThatDoesNotExistIsRefusedWithItsName()
+    {
+        const http =
+            new FakeHttp([
+                AwsFixtures.json(
+                    "{\"__type\":\"com.amazonaws.sqs#QueueDoesNotExist\",\"message\":\"The specified queue does not exist.\"}",
+                    400,
+                ),
+            ]);
+
+        const failure = AwsFixtures.failure(await AwsSqsClientTests.client(http).send("hello"));
+
+        Expect.that(
+            failure?.message
+            == "AWS refused the request with 400, QueueDoesNotExist: The specified queue does not exist.",
+        );
+    }
+
+    [Test]
+    public async void aDownNetworkIsANetworkError()
+    {
+        const failure = AwsFixtures.failure(await AwsSqsClientTests.client(new FailingHttp()).send("hello"));
+
+        Expect.that(
+            failure?.message == "AWS gave no answer: sqs.us-east-1.amazonaws.com gave no answer: connection reset",
+        );
+    }
+
+    [Test]
+    public async void aCredentialProviderThatGivesNothingStopsTheRequest()
+    {
+        const http = new FakeHttp([]);
+        const client =
+            new AwsSqsClient(
+                http,
+                AwsFixtures.clock(),
+                "us-east-1",
+                AwsCredentialProvider.environment(new FakeEnvironment()),
+                AwsSqsClientTests.QUEUE,
+            );
+
+        const failure = AwsFixtures.failure(await client.send("hello"));
+
+        Expect.that(
+            failure?.message == "no AWS credentials: AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are not both set",
+        );
+        Expect.that(http.sent.count() == 0);
+    }
+
+    private static AwsSqsClient client(Http http) =>
+        new AwsSqsClient(http, AwsFixtures.clock(), "us-east-1", AwsFixtures.credentials(), AwsSqsClientTests.QUEUE);
+}

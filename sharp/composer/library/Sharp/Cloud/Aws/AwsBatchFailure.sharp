@@ -1,0 +1,11 @@
+namespace Sharp.Cloud.Aws;
+
+internal struct AwsBatchFailure
+{
+    public AwsBatchFailure(
+        [Key("Code")]
+        public string code { get; },
+        [Key("Message")]
+        public string? message { get; },
+    ) {}
+}

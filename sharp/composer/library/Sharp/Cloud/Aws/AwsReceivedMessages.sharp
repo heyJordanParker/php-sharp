@@ -1,0 +1,11 @@
+namespace Sharp.Cloud.Aws;
+
+import Sharp.Encoding.JsonValue;
+
+internal struct AwsReceivedMessages
+{
+    public AwsReceivedMessages(
+        [Key("Messages")]
+        public JsonValue? messages { get; },
+    ) {}
+}

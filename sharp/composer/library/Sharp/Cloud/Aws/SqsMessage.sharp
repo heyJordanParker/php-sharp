@@ -1,0 +1,14 @@
+namespace Sharp.Cloud.Aws;
+
+// A message a queue gave, which `receiptHandle` alone deletes or hides for longer, for as long as this receipt holds.
+public struct SqsMessage
+{
+    public SqsMessage(
+        [Key("MessageId")]
+        public string messageId { get; },
+        [Key("ReceiptHandle")]
+        public string receiptHandle { get; },
+        [Key("Body")]
+        public string body { get; },
+    ) {}
+}
