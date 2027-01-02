@@ -2301,6 +2301,8 @@ impl IncrementalAnalysisService {
         let references = plain.map_or(own, |plain| {
             [&plain.native_symbol_references, &plain.external_symbol_references, &plain.late_symbol_references]
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        let (reach, reached_files) = (locked(&self.reach).clone(), locked(&self.reached_files).clone());
         let mut stored_references = self.stored_references.lock().unwrap_or_else(PoisonError::into_inner);
         let references_held = stored_references.as_ref().is_some_and(|last| last.holds(references));
         let references_id = match &*stored_references {
@@ -2311,7 +2313,7 @@ impl IncrementalAnalysisService {
         #[cfg(not(target_arch = "wasm32"))]
         let reach = self.stored_answer(
             declarations,
-            locked(&self.reach).as_ref(),
+            reach.as_ref(),
             &[],
             references,
             references_id,
@@ -2321,7 +2323,7 @@ impl IncrementalAnalysisService {
         #[cfg(not(target_arch = "wasm32"))]
         let reached_files = self.stored_answer(
             declarations,
-            locked(&self.reached_files).as_ref(),
+            reached_files.as_ref(),
             &self.plugin_reads_name(),
             references,
             references_id,

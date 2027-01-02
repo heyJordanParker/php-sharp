@@ -16,6 +16,7 @@
 //! variables and codebase.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -3321,7 +3322,7 @@ fn compiled_unless_overtaken(
         // A law Lean judged is an error of its program, which `PROOFS` keeps, as the record keeps every other refusal. A law
         // checker that couldn't be installed, or a law a generated module refused, depends on what no record holds, so such a
         // compile keeps no record, and the next one checks the law again.
-        let mut outcomes_kept = true;
+        let outcomes_kept = Cell::new(true);
         let stamped = Mutex::new(Vec::new());
         let compiled_files_path = kept_folder.join(COMPILED_FILES);
         let (last, compiled_files_hash) = last_compile
@@ -3395,7 +3396,7 @@ fn compiled_unless_overtaken(
         // A compile whose outcome depends on what no record holds keeps none, and so no analysis under its marker.
         let marker_of =
             |is_kept: bool| record.as_ref().map(|record| record.marker).filter(|_| is_kept && compiled_folder.is_dir());
-        // No step past the laws changes the analysis, so it is stored beside them. The hosts' analysis keeps its own
+        // The compile changes nothing of the analysis once it answered for it, so it is stored beside the rest. The hosts' analysis keeps its own
         // after it.
         let mut split = split.flatten();
         let mut store = |is_kept: bool| {
@@ -3409,25 +3410,24 @@ fn compiled_unless_overtaken(
                 store_analysis(&server, &settings, &hosts_folder, &root, &folder, marker, (split, stored_tree))
             })
         };
-        let (mut has_checked_laws, mut storing) = (false, None);
+        let mut storing = None;
         let compilations = server.compile(
             Folder { last, compiled: &compiled, intact: &mut intact, write: &write },
             recording_stamp(&stamps, &stamped),
             |translations, reach, errored| {
                 let checked = lean.check(translations, reach, errored)?;
-                outcomes_kept = checked.outcomes_kept;
-                has_checked_laws = true;
-                storing = store(outcomes_kept);
+                outcomes_kept.set(checked.outcomes_kept);
 
                 Ok(checked.issues)
             },
             &library,
             |issues| issues,
+            || storing = store(outcomes_kept.get()),
         );
         #[cfg(test)]
         record_lowerings(&root, &server);
         let (compilations, mut compiled_files) = compilations?;
-        if !outcomes_kept {
+        if !outcomes_kept.get() {
             compiled_files.forget_law_refusals();
         }
         let codex_bytes = match released_sources {
@@ -3442,10 +3442,7 @@ fn compiled_unless_overtaken(
 
             Alongside::start("compiled-files", configuration, move || encoded(&compiled_files, configuration_hash))
         };
-        if !has_checked_laws {
-            storing = store(outcomes_kept);
-        }
-        let marker = marker_of(outcomes_kept);
+        let marker = marker_of(outcomes_kept.get());
         let database = server.database();
         let registry = registry.flatten().and_then(Alongside::end);
         let registry = Arc::new(registry.unwrap_or_else(|| Registry::of(&server, declares_plain_classes)));
@@ -3697,7 +3694,7 @@ fn compiled_unless_overtaken(
         let failed = !errors.is_empty() || !refusals.is_empty() || !unreadable.is_empty();
         refused.extend(unreadable);
         let outcome = Outcome::new(refused, database, errors, summary, failed);
-        let record = record.filter(|_| outcomes_kept);
+        let record = record.filter(|_| outcomes_kept.get());
         let listed = inputs.iter().map(|input| recorded(&input.path, Some(input)));
         // The record is the compile's commit point, written once the analysis it names is stored. A compile the hosts'
         // analysis follows stores that analysis there, after the hosts ran, so the record waits for it.

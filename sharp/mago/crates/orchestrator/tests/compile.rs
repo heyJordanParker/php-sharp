@@ -258,7 +258,9 @@ fn fresh(
     let folder =
         Folder { last: CompiledFiles::default(), compiled: &uncompiled, intact: &mut |_| false, write: &unwritten };
 
-    service.compile(folder, stamp, check, standard_library, refusing).map(|(compiled, files)| stamped(compiled, &files))
+    service
+        .compile(folder, stamp, check, standard_library, refusing, || ())
+        .map(|(compiled, files)| stamped(compiled, &files))
 }
 
 /// Each compiled file of `service` by its name.
@@ -344,7 +346,7 @@ fn an_upgrade_that_changes_no_compiled_code_compiles_the_same_bytes() {
             Folder { last: CompiledFiles::default(), compiled: &uncompiled, intact: &mut |_| false, write: &unwritten };
 
         service
-            .compile(folder, empty_stamp, proved, &library, |issues| issues)
+            .compile(folder, empty_stamp, proved, &library, |issues| issues, || ())
             .map(|(compiled, _)| compiled)
             .expect("the compile runs")
             .into_iter()
@@ -2494,7 +2496,7 @@ fn compile_keeping_checked(
     };
     let folder = Folder { last, compiled: &compiled, intact: &mut intact, write: &unwritten };
     let (compiled, kept) =
-        service.compile(folder, stamp, check, &Library::default(), |issues| issues).expect("the compile runs");
+        service.compile(folder, stamp, check, &Library::default(), |issues| issues, || ()).expect("the compile runs");
     let database = service.database();
     let compiled = stamped(compiled, &kept)
         .into_iter()
@@ -2623,7 +2625,7 @@ fn a_compile_whose_edit_no_law_reaches_reads_no_codex_translation() {
     let folder = Folder { last, compiled: &compiled, intact: &mut intact, write: &unwritten };
 
     let Err(OrchestratorError::General(message)) =
-        service.compile(folder, empty_stamp, check, &Library::default(), |issues| issues)
+        service.compile(folder, empty_stamp, check, &Library::default(), |issues| issues, || ())
     else {
         panic!("a compile after an edit a law reaches reads no translation of the damaged codex");
     };
@@ -3525,6 +3527,34 @@ fn a_restored_analysis_keeps_the_law_checks_an_edit_leaves_alone() {
 
     assert_eq!(messages(&refusals.into_values().flatten().collect()), refused);
     assert_eq!(later.work().checked_law_files, HashSet::default());
+}
+
+/// The analysis a compile stores while it stamps and writes is the one it would store once it ended, with the checks of
+/// its laws and each file an edit reaches.
+#[test]
+fn a_compile_answers_for_its_analysis_before_it_stamps_and_writes() {
+    let service = analyzed(&lawful_project());
+    let store = || tempfile::tempdir().unwrap();
+    let stored = |folder: &tempfile::TempDir| {
+        service.persist(b"key", 0, &mago_objects::Objects::at(folder.path())).expect("the state is stored")
+    };
+    let folder =
+        Folder { last: CompiledFiles::default(), compiled: &uncompiled, intact: &mut |_| false, write: &unwritten };
+    let (beside, after) = (store(), store());
+    let mut root = None;
+
+    service
+        .compile(
+            folder,
+            empty_stamp,
+            |translations, _, errored| Ok(refusals(&translations, errored)),
+            &Library::default(),
+            |issues| issues,
+            || root = Some(stored(&beside)),
+        )
+        .expect("the compile runs");
+
+    assert_eq!(root, Some(stored(&after)));
 }
 
 /// Once the laws are translated, a compile keeps what the analysis gave the lowering only of each file a law reaches,

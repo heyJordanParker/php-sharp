@@ -1121,9 +1121,10 @@ impl IncrementalAnalysisService {
     /// [`IncrementalAnalysisService::answered`] gives it: a walk of [`Reach::new`] reads the declarations and the
     /// native references alone.
     fn reach(&self, declarations: ObjectId) -> Arc<Reach> {
+        let held = locked(&self.reach).clone();
         let held = self.answered(
             declarations,
-            locked(&self.reach).as_ref(),
+            held.as_ref(),
             |store| store.reach,
             Vec::new(),
             || {
@@ -1172,9 +1173,10 @@ impl IncrementalAnalysisService {
     /// named `declarations`, and from the plugins' reads, as [`IncrementalAnalysisService::answered`] gives them: the
     /// walk reads the declarations, the native references and the plugins' reads alone.
     fn cascade(&self, declarations: ObjectId) -> super::Held<ReachedFiles> {
+        let held = locked(&self.reached_files).clone();
         self.answered(
             declarations,
-            locked(&self.reached_files).as_ref(),
+            held.as_ref(),
             |store| store.reached_files,
             self.plugin_reads_name(),
             || {
@@ -1502,6 +1504,9 @@ impl IncrementalAnalysisService {
     /// The folder's `write` takes the bytes of each compiled file the folder accepts as soon as they are made, once the
     /// laws are checked, so a compile that fails after that may have written some of them.
     ///
+    /// `answered` is called once the service holds each answer [`Self::persist`] stores, which the compile then only
+    /// reads, so the analysis can be stored beside the rest of it.
+    ///
     /// # Errors
     ///
     /// Returns [`OrchestratorError`] when no analysis ran yet, when re-analyzing a file fails, or when `compiled`,
@@ -1518,11 +1523,12 @@ impl IncrementalAnalysisService {
         ) -> std::io::Result<HashMap<FileId, IssueCollection>>,
         standard_library: &Library,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
+        answered: impl FnOnce(),
     ) -> Result<Compiled<Written>, OrchestratorError>
     where
         Written: Send,
     {
-        self.compile_checking(folder, stamp, Some(check), standard_library, refusing)
+        self.compile_checking(folder, stamp, Some(check), standard_library, refusing, answered)
     }
 
     /// Lowers the files [`Self::set_lowering_files`] names into `folder` alone, as [`Self::compile`] lowers them into
@@ -1544,7 +1550,7 @@ impl IncrementalAnalysisService {
         self.lowered_ahead = Mutex::default();
         let unchecked = None::<NoLawCheck>;
         let none_refused = |_| IssueCollection::default();
-        self.compile_checking(folder, stamp, unchecked, standard_library, none_refused)
+        self.compile_checking(folder, stamp, unchecked, standard_library, none_refused, || ())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1561,6 +1567,7 @@ impl IncrementalAnalysisService {
         >,
         standard_library: &Library,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
+        answered: impl FnOnce(),
     ) -> Result<Compiled<Written>, OrchestratorError>
     where
         Written: Send,
@@ -1670,6 +1677,7 @@ impl IncrementalAnalysisService {
             self.database.files().filter(|file| file.file_type.is_patch()).map(|file| file.id).collect();
         let reached = self.cascade(declarations);
         *locked(&self.reached_files) = Some(reached);
+        answered();
         let mut dependencies = Dependencies::new(self, declarations);
         // A method whose return comes from its body can return another such method's return, and a body has the
         // effects of each body it calls, so a file's inputs close over the files whose bodies it reads.

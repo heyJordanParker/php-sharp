@@ -635,6 +635,7 @@ fn compiled_consumer(
             |_, _, _| Ok(Default::default()),
             &Library::default(),
             |issues| issues,
+            || (),
         )
         .expect("the compile runs");
     let [(_, Compilation::Accepted(bytes))] = compiled.as_slice() else {
@@ -700,6 +701,7 @@ fn compiled_keeping(
             |_, _, _| Ok(Default::default()),
             &Library::default(),
             |issues| issues,
+            || (),
         )
         .expect("the compile runs");
     let compiled = compiled

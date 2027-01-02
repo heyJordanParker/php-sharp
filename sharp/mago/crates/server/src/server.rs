@@ -390,6 +390,7 @@ impl Server {
     /// each file whose laws are checked again and of each file they reach, with the reach and each file the analysis
     /// reported an error in, and returns the issues of each file whose law is not proved. `standard_library` is the
     /// standard library the workspace compiles against. `refusing` keeps the analysis's errors that refuse their file.
+    /// `answered` is called once the rest of the compile changes nothing [`Server::persist`] stores.
     ///
     /// [`CompiledFiles`]: mago_orchestrator::service::incremental_analysis::compile::CompiledFiles
     /// [`Compilation::Kept`]: mago_orchestrator::service::incremental_analysis::compile::Compilation::Kept
@@ -410,11 +411,12 @@ impl Server {
         ) -> std::io::Result<HashMap<FileId, IssueCollection>>,
         standard_library: &Library,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
+        answered: impl FnOnce(),
     ) -> Result<Compiled<Written>, ServerError>
     where
         Written: Send,
     {
-        self.service.compile(folder, stamp, check, standard_library, refusing).map_err(ServerError::from)
+        self.service.compile(folder, stamp, check, standard_library, refusing, answered).map_err(ServerError::from)
     }
 
     /// Lower the files of `files` alone into `folder`, before [`Server::compile`], as

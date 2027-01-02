@@ -705,6 +705,7 @@ impl<'configuration> Session<'configuration> {
             |_, _, _| Ok(Default::default()),
             &prover.standard_library,
             |issues| issues,
+            || (),
         )?;
         let refused = compilations
             .into_iter()
