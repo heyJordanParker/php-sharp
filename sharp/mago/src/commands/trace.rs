@@ -485,8 +485,18 @@ fn inherited(server: &Server, symbol: &str) -> Option<Declaration> {
 enum Part {
     /// The method of the class, or the function when the class is empty.
     Method(Word, Word),
-    /// What a class writes outside its methods, as its fields, and its constructors.
+    /// What a class writes outside its methods and shared fields, as the fields of its objects, and its constructors.
     Class(Word),
+    /// A static field or a constant of the class, which is printed where the code reads it.
+    Shared(Word, Word),
+}
+
+impl Part {
+    fn class(self) -> Word {
+        match self {
+            Self::Method(class, _) | Self::Class(class) | Self::Shared(class, _) => class,
+        }
+    }
 }
 
 /// A file's calls and names, read once.
@@ -586,8 +596,7 @@ impl<'s> Trace<'s> {
 
     /// Reaches a part one step further away, or as far away as its caller when both are of one class.
     fn reach(&mut self, part: Part) {
-        let (Part::Method(class, _) | Part::Class(class)) = part;
-        self.reach_at(part, self.distance + usize::from(self.within != Some(class)));
+        self.reach_at(part, self.distance + usize::from(self.within != Some(part.class())));
     }
 
     fn reach_at(&mut self, part: Part, distance: usize) {
@@ -602,6 +611,7 @@ impl<'s> Trace<'s> {
             What::Callee(FunctionLikeIdentifier::Method(class, method)) => self.call(class, method),
             What::Callee(FunctionLikeIdentifier::Function(function)) => self.reach(Part::Method(word(""), function)),
             What::Callee(FunctionLikeIdentifier::Closure(..)) => {}
+            What::Member { class, member } if self.is_shared(class, member) => self.reach(Part::Shared(class, member)),
             What::Class(class) | What::Member { class, .. } => self.whole_class(class),
         }
     }
@@ -670,6 +680,9 @@ impl<'s> Trace<'s> {
         methods.sort_unstable_by_key(|(start, _)| *start);
         for (_, method) in methods {
             self.call(class.name, method);
+        }
+        for (field, _) in self.shared_fields(class) {
+            self.reach(Part::Shared(class.name, field));
         }
     }
 
@@ -744,7 +757,7 @@ impl<'s> Trace<'s> {
             .iter()
             .filter_map(|part| match part {
                 Part::Class(class) => codebase.get_class_like(*class),
-                Part::Method(..) => None,
+                Part::Method(..) | Part::Shared(..) => None,
             })
             .filter(|class| is_printed(self.server, class))
             .collect();
@@ -782,14 +795,8 @@ impl<'s> Trace<'s> {
     fn bindings(&self) -> Vec<(FileId, &'s BindingMetadata)> {
         let codebase = self.server.codebase();
         let key = |name: Word| codebase.get_class_like(name).map(|class| class.name);
-        let met: HashSet<Word> = self
-            .named
-            .iter()
-            .filter_map(|name| key(*name))
-            .chain(self.seen.iter().map(|part| match part {
-                Part::Method(class, _) | Part::Class(class) => *class,
-            }))
-            .collect();
+        let met: HashSet<Word> =
+            self.named.iter().filter_map(|name| key(*name)).chain(self.seen.iter().map(|part| part.class())).collect();
 
         codebase
             .modules
@@ -850,7 +857,7 @@ impl<'s> Trace<'s> {
     /// Adds the code of `part` to the answer, and reaches what it calls.
     fn print(&mut self, part: Part, file: FileId, spans: &[Span], size: usize) {
         self.size += size;
-        let (Part::Method(class, _) | Part::Class(class)) = part;
+        let class = part.class();
         self.within = Some(class);
         if !self.printed.contains_key(&file) {
             self.order.push(file);
@@ -894,9 +901,7 @@ impl<'s> Trace<'s> {
     /// The code of `part` the project writes, or none when it is a library's.
     fn spans(&self, part: Part) -> Vec<Span> {
         let codebase = self.server.codebase();
-        let class = match part {
-            Part::Method(class, _) | Part::Class(class) => codebase.get_class_like(class),
-        };
+        let class = codebase.get_class_like(part.class());
         if class.is_some_and(|class| !is_printed(self.server, class)) {
             return Vec::new();
         }
@@ -915,11 +920,16 @@ impl<'s> Trace<'s> {
                 .into_iter()
                 .collect(),
             (Part::Class(_), Some(class)) => {
-                let methods: Vec<Span> = self.methods(class).into_iter().map(|(_, span)| span).collect();
+                let mut apart: Vec<Span> =
+                    self.methods(class).into_iter().chain(self.shared_fields(class)).map(|(_, span)| span).collect();
+                apart.sort_unstable_by_key(|span| span.start.offset);
 
-                self.outside(class.span, &methods)
+                self.outside(class.span, &apart)
             }
-            (Part::Class(_), None) => Vec::new(),
+            (Part::Shared(_, field), Some(class)) => {
+                self.shared_fields(class).into_iter().filter(|(name, _)| *name == field).map(|(_, span)| span).collect()
+            }
+            (Part::Class(_) | Part::Shared(..), None) => Vec::new(),
         }
     }
 
@@ -937,6 +947,104 @@ impl<'s> Trace<'s> {
         methods.sort_unstable_by_key(|(_, span)| span.start.offset);
 
         methods
+    }
+
+    /// Each static field and constant `class` writes, with its lines, in the order of the file. One whose value makes an
+    /// object of the project when the class is first used is no such field, because that runs without a read of it.
+    fn shared_fields(&self, class: &ClassLikeMetadata) -> Vec<(Word, Span)> {
+        let Ok(file) = self.server.database().get(&class.span.file_id) else {
+            return Vec::new();
+        };
+        let source = file.sharp_source();
+        let held = |span: &Span| {
+            span.file_id == class.span.file_id
+                && class.span.start.offset <= span.start.offset
+                && span.end.offset <= class.span.end.offset
+        };
+        let codebase = self.server.codebase();
+        let methods = class.methods.iter().filter_map(|method| codebase.get_method(class.name, *method));
+        let written = class.properties.values().filter_map(|property| property.span.or(property.name_span));
+        let constants = class.constants.iter().map(|(name, constant)| (*name, constant.span));
+        // Where each member starts, from the first line of the comment above it.
+        let mut starts: Vec<u32> = methods
+            .map(|method| method.span)
+            .chain(written)
+            .chain(constants.clone().map(|(_, span)| span))
+            .filter(held)
+            .map(|span| self.with_comment(line_from(source, span)).start.offset)
+            .chain([class.span.end.offset.saturating_sub(1)])
+            .collect();
+        starts.sort_unstable();
+
+        let properties = class
+            .properties
+            .iter()
+            .filter(|(name, property)| {
+                property.flags.is_static() && class.declaring_property_ids.get(*name) == Some(&class.name)
+            })
+            .filter_map(|(name, property)| Some((*name, property.span.or(property.name_span)?)));
+        let mut fields: Vec<(Word, Span)> = properties
+            .chain(constants)
+            .filter(|(_, span)| held(span))
+            .map(|(name, span)| {
+                // A field without accessors knows the place of its name alone, and ends where the next member starts.
+                let next = starts.iter().find(|start| **start > span.start.offset).copied().unwrap_or(span.end.offset);
+                let code = source[..next as usize].trim_ascii_end().len();
+                let end = Position::new(u32::try_from(code).unwrap_or(next));
+
+                (name, self.with_comment(line_from(source, Span { end, ..span })))
+            })
+            .filter(|(_, span)| {
+                let value = &source[span.start.offset as usize..span.end.offset as usize];
+
+                value.windows(2).any(|pair| pair == b"=>") || !self.runs_code(*span)
+            })
+            .collect();
+        fields.sort_unstable_by_key(|(_, span)| span.start.offset);
+
+        fields
+    }
+
+    /// Whether `member` is one of the [`Self::shared_fields`] of `class`.
+    fn is_shared(&self, class: Word, member: Word) -> bool {
+        let class = self.server.codebase().get_class_like(class).filter(|class| is_printed(self.server, class));
+
+        class.is_some_and(|class| {
+            (class.constants.contains_key(&member)
+                || class.properties.get(&member).is_some_and(|property| property.flags.is_static()))
+                && self.shared_fields(class).iter().any(|(name, _)| *name == member)
+        })
+    }
+
+    /// Whether the code at `span` calls a method of the project or makes an object of one of its classes.
+    fn runs_code(&self, span: Span) -> bool {
+        let holds = |at: u32| span.start.offset <= at && at < span.end.offset;
+        let codebase = self.server.codebase();
+        let is_ours = |class: Word| codebase.get_class_like(class).is_some_and(|class| is_printed(self.server, class));
+        let Ok(file) = self.server.database().get(&span.file_id) else {
+            return false;
+        };
+        let source = file.sharp_source();
+        let makes = self.server.resolved_names(span.file_id).iter().any(|(at, name)| {
+            holds(*at) && source[..*at as usize].trim_ascii_end().ends_with(b"new") && is_ours(word(name.as_slice()))
+        });
+        let mut calls = self
+            .server
+            .call_targets(span.file_id)
+            .filter(|((start, _), _)| holds(*start))
+            .flat_map(|(_, targets)| targets);
+
+        makes
+            || calls.any(|target| match target {
+                CallTarget::FunctionLike { callee, .. } | CallTarget::MagicMethod { callee, .. } => match callee {
+                    FunctionLikeIdentifier::Method(class, _) => is_ours(*class),
+                    FunctionLikeIdentifier::Function(function) => {
+                        codebase.get_function(*function).is_some_and(|function| is_own(self.server, function.span))
+                    }
+                    FunctionLikeIdentifier::Closure(..) => false,
+                },
+                _ => false,
+            })
     }
 
     /// `span` from the first line of the comment above it.
@@ -1021,6 +1129,9 @@ impl<'s> Trace<'s> {
                         }
                         FunctionLikeIdentifier::Closure(..) => {}
                     },
+                    CallTarget::Member { class, member } if self.is_shared(*class, *member) => {
+                        reached.push((*at, Part::Shared(*class, *member)));
+                    }
                     // A property that computes its value runs the code its class writes for it.
                     CallTarget::Member { class, member } if self.is_computed(*class, *member) => {
                         reached.push((*at, Part::Class(*class)));
@@ -1061,6 +1172,8 @@ impl<'s> Trace<'s> {
                 Part::Method(class, method) if !class.is_empty() => self.call(class, method),
                 Part::Method(..) => self.reach(part),
                 Part::Class(class) => self.make(class),
+                // A field reads with the code that names it.
+                Part::Shared(..) => self.reach_at(part, self.distance),
             }
         }
     }
@@ -1113,8 +1226,7 @@ impl<'s> Trace<'s> {
     /// The name of a part, as `sharp trace` takes it, and where the name stands.
     fn named_at(&self, part: Part) -> Option<(String, Span)> {
         let codebase = self.server.codebase();
-        let (Part::Method(class, _) | Part::Class(class)) = part;
-        let class = codebase.get_class_like(class);
+        let class = codebase.get_class_like(part.class());
         // A last name two classes have would name both.
         let class_name = |class: &ClassLikeMetadata| {
             let name = last(class.original_name);
@@ -1133,7 +1245,7 @@ impl<'s> Trace<'s> {
 
                 (last(function.original_name), function.name_span?)
             }
-            (Part::Class(_), class) => (class_name(class?), class?.name_span?),
+            (Part::Class(_) | Part::Shared(..), class) => (class_name(class?), class?.name_span?),
         })
     }
 
@@ -1158,6 +1270,7 @@ impl<'s> Trace<'s> {
         };
         let methods = names(&|part| match part {
             Part::Method(..) => true,
+            Part::Shared(..) => false,
             Part::Class(class) => {
                 self.server.codebase().get_class_like(class).is_some_and(|class| self.methods(class).is_empty())
             }
@@ -1201,12 +1314,21 @@ impl<'s> Trace<'s> {
                     .filter(|(_, method)| !spans.contains(method))
                     .map(|(name, _)| dotted(name.as_bytes()))
                     .collect();
-                if !skipped.is_empty() {
-                    let named = first_of(&skipped, SKIPPED);
-                    let why = if self.is_complete() { "not run" } else { "not printed" };
-                    lines
-                        .entry(line_of(class.span.end.offset.saturating_sub(1)))
-                        .and_modify(|text| *text = format!("  {why}: {named}\n{text}"));
+                let unread: Vec<String> = self
+                    .shared_fields(class)
+                    .into_iter()
+                    .filter(|(_, field)| !spans.contains(field))
+                    .map(|(name, _)| dotted(name.as_bytes()).trim_start_matches('$').to_owned())
+                    .collect();
+                let (run, read) =
+                    if self.is_complete() { ("not run", "not read") } else { ("not printed", "not printed") };
+                for (why, left_out) in [(read, unread), (run, skipped)] {
+                    if !left_out.is_empty() {
+                        let named = first_of(&left_out, SKIPPED);
+                        lines
+                            .entry(line_of(class.span.end.offset.saturating_sub(1)))
+                            .and_modify(|text| *text = format!("  {why}: {named}\n{text}"));
+                    }
                 }
             }
             for text in lines.values() {
@@ -1295,6 +1417,14 @@ impl Helpers {
             classes: classes.into_iter().filter(|(_, files)| *files > most).map(|(class, _)| class).collect(),
         }
     }
+}
+
+/// `span` from the first code of its line.
+fn line_from(source: &[u8], span: Span) -> Span {
+    let line = source[..span.start.offset as usize].iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
+    let start = line + source[line..].iter().take_while(|byte| byte.is_ascii_whitespace()).count();
+
+    Span { start: Position::new(u32::try_from(start).unwrap_or(span.start.offset)), ..span }
 }
 
 /// Whether `member` is a method of `class` that the code reads as a value, and no name a `nameof` writes. `before` is the

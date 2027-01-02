@@ -852,3 +852,34 @@ fn trace_of_an_errors_message_prints_the_method_that_throws_it_and_who_calls_it(
     assert!(!nowhere.status.success(), "{}", printed(&nowhere));
     assert!(String::from_utf8_lossy(&nowhere.stderr).contains("no such text"), "{}", printed(&nowhere));
 }
+
+#[test]
+fn trace_prints_a_static_field_where_the_code_reads_it_and_names_the_others() {
+    let project = desk();
+
+    let refund = stdout(&sharp(project.path(), &["trace", "/refunds"]));
+    let paths = stdout(&sharp(project.path(), &["trace", "Paths"]));
+
+    assert!(refund.contains("7\t    public static string refund { get; } = \"/refunds\";\n"), "{refund}");
+    assert!(refund.contains("  not read: order\n8\t}\n"), "{refund}");
+    assert!(!refund.contains("public static string order"), "{refund}");
+    assert!(paths.contains("5\t    public static string order"), "{paths}");
+    assert!(paths.contains("7\t    public static string refund"), "{paths}");
+}
+
+#[test]
+fn trace_prints_a_static_field_that_runs_code_of_the_project_when_its_class_is_first_used() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Registry.sharp",
+        "namespace App.Shop;\n\npublic class Registry\n{\n    private static Registry made = new Registry();\n\n    private static int most = 7;\n\n    // What a shop sells.\n    private static List<string> kinds = [\n        \"lamp\",\n        \"desk\",\n    ];\n\n    // How many were made.\n    public static int count() => 1;\n}\n",
+    );
+
+    let count = stdout(&sharp(project.path(), &["trace", "Registry.count"]));
+
+    assert!(count.contains("5\t    private static Registry made = new Registry();\n"), "{count}");
+    assert!(count.contains("  not read: most, kinds\n"), "{count}");
+    assert!(!count.contains("lamp") && !count.contains("What a shop sells."), "{count}");
+    assert!(count.contains("    // How many were made.\n"), "{count}");
+}
