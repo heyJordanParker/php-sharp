@@ -555,7 +555,7 @@ fn numbered(sql: &[u8]) -> (String, Option<usize>) {
 pub(super) async fn drive(lane: i64, mut socket: Socket) {
     let mut input = Vec::with_capacity(ROOM);
     std::future::poll_fn(|context| {
-        lanes::with_wire(lane, |wire| {
+        let carried = lanes::with_wire(lane, |wire| {
             let Some(wire) = wire else { return Poll::Ready(()) };
             let Err(failure) = carry(wire, &mut input, Pin::new(&mut socket), context) else {
                 wire.driver = Some(context.waker().clone());
@@ -564,7 +564,12 @@ pub(super) async fn drive(lane: i64, mut socket: Socket) {
             wire.lose(&failure);
 
             Poll::Ready(())
-        })
+        });
+        if carried.is_pending() {
+            lanes::answered(lane);
+        }
+
+        carried
     })
     .await;
     lanes::lost(lane);
