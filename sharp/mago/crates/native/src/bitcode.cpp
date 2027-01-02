@@ -5,6 +5,8 @@
 #include "llvm-c/TargetMachine.h"
 #include "loops.h"
 
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/IR/IRBuilder.h"
@@ -247,6 +249,45 @@ ModulePassManager takeMemoryIn(Module &module) {
   return passes;
 }
 
+// The name of a function without what differs from one build to the next: the number a crate's name has, and those that
+// tell functions of one name apart.
+std::string steady(StringRef name) {
+  name.consume_front("sharp.rt.");
+  std::string kept;
+  while (!name.empty()) {
+    const char first = name.front();
+    StringRef rest = name.drop_front();
+    if (first == 'C' && rest.starts_with("s")) {
+      StringRef after = rest.drop_while(isAlnum);
+      if (after.starts_with("_")) {
+        kept += 'C';
+        name = after.drop_front();
+        continue;
+      }
+    }
+    if ((first == '$' || first == '.') && !rest.empty() && isDigit(rest.front())) {
+      name = rest.drop_while(isDigit);
+      continue;
+    }
+    kept += first;
+    name = rest;
+  }
+  return kept;
+}
+
+// Gives the functions that `names` says, one on each line, a part of the executable of their own. They lie side by side
+// there, so a server has few pages of its code in memory.
+void gather(Module &module, StringRef names) {
+  StringSet<> gathered;
+  SmallVector<StringRef> lines;
+  names.split(lines, '\n', /*MaxSplit=*/-1, /*KeepEmpty=*/false);
+  for (StringRef line : lines)
+    gathered.insert(line);
+  for (Function &function : module)
+    if (!function.isDeclaration() && gathered.contains(steady(function.getName())))
+      function.setSectionPrefix("hot");
+}
+
 // How many objects each runtime is written as, each by a thread of its own.
 constexpr unsigned Objects = 12;
 
@@ -297,8 +338,9 @@ std::string writeObjects(const TargetMachine &target, Module &module, const std:
 
 // Splits the bitcode at `path` into files of the folder `folder`: the objects `whole`, which hold all of it, those named
 // `ending`, which hold all of it for a program no panic goes through, and the bitcode `inlined.bc`, which holds what
-// programs take in. It gives null, or a message LLVMDisposeMessage frees.
-extern "C" char *sharp_split_runtime(LLVMTargetMachineRef machine, const char *path, const char *folder) {
+// programs take in. The functions `served` names lie side by side. It gives null, or a message LLVMDisposeMessage frees.
+extern "C" char *sharp_split_runtime(LLVMTargetMachineRef machine, const char *path, const char *folder,
+                                     const char *served) {
   auto &target = *reinterpret_cast<TargetMachine *>(machine);
   target.Options.FunctionSections = true;
   target.Options.DataSections = true;
@@ -331,6 +373,7 @@ extern "C" char *sharp_split_runtime(LLVMTargetMachineRef machine, const char *p
     if (written == StringRef("ending") && !endAllAtPanics(*copy))
       return refuse("Rust's library has no start of a panic to end the program at");
     run(target, *copy, PipelineTuningOptions(), [&](PassBuilder &) { return takeMemoryIn(*copy); });
+    gather(*copy, served);
     if (std::string why = writeObjects(target, *copy, into + written); !why.empty())
       return refuse(why);
   }
@@ -461,7 +504,8 @@ static void askByName(Module &module) {
 
 // Optimizes `program`, with the code it calls of the runtime's bitcode at `path`, or alone where `path` is null. It gives
 // null, or a message LLVMDisposeMessage frees.
-extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef program, const char *path) {
+extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef program, const char *path,
+                                const char *served) {
   auto &target = *reinterpret_cast<TargetMachine *>(machine);
   Module &module = *unwrap(program);
   if (path)
@@ -517,6 +561,7 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
     });
     return builder.buildPerModuleDefaultPipeline(OptimizationLevel::O3);
   });
+  gather(module, served);
   if (!path)
     return nullptr;
   if (Error failed = take(module, path, /*memory=*/true))

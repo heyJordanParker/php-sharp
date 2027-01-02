@@ -13,9 +13,25 @@ use inkwell::module::Module;
 use inkwell::targets::TargetMachine;
 
 unsafe extern "C" {
-    fn sharp_split_runtime(machine: LLVMTargetMachineRef, path: *const c_char, folder: *const c_char) -> *mut c_char;
-    fn sharp_optimize(machine: LLVMTargetMachineRef, program: LLVMModuleRef, path: *const c_char) -> *mut c_char;
+    fn sharp_split_runtime(
+        machine: LLVMTargetMachineRef,
+        path: *const c_char,
+        folder: *const c_char,
+        served: *const c_char,
+    ) -> *mut c_char;
+    fn sharp_optimize(
+        machine: LLVMTargetMachineRef,
+        program: LLVMModuleRef,
+        path: *const c_char,
+        served: *const c_char,
+    ) -> *mut c_char;
 }
+
+/// The functions a web app runs as it starts and for each request, as `benchmark/full-stack/served.py` finds them.
+const SERVED: &CStr = match CStr::from_bytes_with_nul(concat!(include_str!("served.txt"), "\0").as_bytes()) {
+    Ok(names) => names,
+    Err(_) => panic!("a name holds no zero byte"),
+};
 
 /// Splits the bitcode of a runtime into files of `folder`.
 ///
@@ -33,7 +49,7 @@ pub fn split(bitcode: &Path, folder: &Path) -> Result<(), String> {
     let (bitcode, folder) = (text(bitcode)?, text(folder)?);
 
     // SAFETY: the machine is live, and each text ends in zero and outlives the call.
-    said(unsafe { sharp_split_runtime(machine.as_mut_ptr(), bitcode.as_ptr(), folder.as_ptr()) })
+    said(unsafe { sharp_split_runtime(machine.as_mut_ptr(), bitcode.as_ptr(), folder.as_ptr(), SERVED.as_ptr()) })
 }
 
 /// Optimizes `module`, with what it calls of the bitcode beside the `runtime` archive, where there is one.
@@ -43,7 +59,7 @@ pub(super) fn optimize(module: &Module<'_>, machine: &TargetMachine, runtime: &P
     let path = code.as_ref().map_or(std::ptr::null(), |code| code.as_ptr());
 
     // SAFETY: the module and the machine are live, and the text ends in zero and outlives the call.
-    said(unsafe { sharp_optimize(machine.as_mut_ptr(), module.as_mut_ptr(), path) })
+    said(unsafe { sharp_optimize(machine.as_mut_ptr(), module.as_mut_ptr(), path, SERVED.as_ptr()) })
 }
 
 fn text(path: &Path) -> Result<CString, String> {

@@ -125,7 +125,7 @@ pub fn link(
         System::Musl { libraries: musl } => {
             let names = if names { "--strip-debug" } else { "--strip-all" };
 
-            ["ld.lld", "-static", "--gc-sections", names, "--eh-frame-hdr", "-o"]
+            ["ld.lld", "-static", "--gc-sections", "-z", "keep-text-section-prefix", names, "--eh-frame-hdr", "-o"]
                 .into_iter()
                 .map(str::to_owned)
                 .chain([text(executable), text(&musl.join("crt1.o")), text(&musl.join("crti.o"))])
