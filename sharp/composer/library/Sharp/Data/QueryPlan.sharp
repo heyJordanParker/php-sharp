@@ -16,7 +16,17 @@ internal final class QueryPlan
         /// The place of each value the SQL takes, or null for a query whose SQL follows from its values.
         private List<ValuePlace>? places,
         internal List<IncludeJoin> joins { get; },
-    ) {}
+    ) {
+        // A plan that is kept holds the SQL most queries ask for, which the database then knows by the same `string`.
+        this.whole = places == null ? "" : `${parts[0]}${parts[1]}`;
+        this.firstRow = places == null ? "" : `${parts[0]} LIMIT 1${parts[1]}`;
+    }
+
+    /// The SQL with no limit and no offset.
+    private string whole;
+
+    /// The SQL of the first row alone.
+    private string firstRow;
 
     internal bool isKept => this.places != null;
 
@@ -47,7 +57,20 @@ internal final class QueryPlan
         }
     }
 
-    internal string sql(Query query, Dialect dialect) => `${this.parts[0]}${query.window(dialect)}${this.parts[1]}`;
+    internal string sql(Query query, Dialect dialect)
+    {
+        if (this.isKept && query.offset == 0) {
+            const limit = query.limit;
+            if (limit == null) {
+                return this.whole;
+            }
+            if (limit == 1) {
+                return this.firstRow;
+            }
+        }
+
+        return `${this.parts[0]}${query.window(dialect)}${this.parts[1]}`;
+    }
 
     internal List<Any?> values(Query query, Dialect dialect)
     {

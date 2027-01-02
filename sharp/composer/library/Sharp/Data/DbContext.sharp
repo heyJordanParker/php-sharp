@@ -97,10 +97,14 @@ public class DbContext
         const steps = this.plan(dialect);
         const written = await DbContext.run(this.database, steps, dialect);
         this.fill(steps);
-        if (this.open is ContextTransaction transaction) {
-            transaction.record(steps);
+        // Only the rules read what a save changed.
+        List<TrackedEntry> changes = [];
+        if (!this.interceptors.isEmpty()) {
+            if (this.open is ContextTransaction transaction) {
+                transaction.record(steps);
+            }
+            changes = steps.map(step => this.changeOf(step));
         }
-        const changes = steps.map(step => this.changeOf(step));
         this.settle(steps);
         // An empty save calls no rule, which ends a chain of rules that each save again.
         if (!steps.isEmpty()) {
@@ -1405,6 +1409,9 @@ public class DbContext
         }
 
         const step = new Step(entry, kind, sql, values, binds, cells);
+        if (entry.model.computedPositions.isEmpty()) {
+            return step;
+        }
         for (const key of entry.model.keys) {
             const relation = entry.model.relationOf(key);
             const related = relation == null ? null : this.relatedOf(entry.entity, relation);

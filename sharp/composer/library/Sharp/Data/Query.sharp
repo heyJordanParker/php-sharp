@@ -5,11 +5,17 @@ internal final class Query
     private List<QueryText> filters = [];
     private List<QueryText> orders = [];
     private List<bool> descending = [];
-    private int? limit = null;
-    private int offset = 0;
     private string? sql = null;
     private List<Any?> parameters = [];
 
+    internal int? limit {
+        get;
+        private set;
+    } = null;
+    internal int offset {
+        get;
+        private set;
+    } = 0;
     internal List<string> includes {
         get;
         private set;
@@ -27,89 +33,24 @@ internal final class Query
         && this.offset == 0
         && this.sql == null;
 
-    private Query copy()
-    {
-        const query = new Query();
-        query.filters = this.filters;
-        query.orders = this.orders;
-        query.descending = this.descending;
-        query.limit = this.limit;
-        query.offset = this.offset;
-        query.sql = this.sql;
-        query.parameters = this.parameters;
-        query.includes = this.includes;
-        query.ignored = this.ignored;
+    internal Query withFilter(QueryText filter) => this with { filters: [...this.filters, filter] };
 
-        return query;
-    }
+    internal Query withOrder(QueryText order, bool descending) =>
+        this with { orders: [order, ...this.orders], descending: [descending, ...this.descending] };
 
-    internal Query withFilter(QueryText filter)
-    {
-        const query = this.copy();
-        query.filters.add(filter);
+    internal Query withInclude(string relation) => this with { includes: [...this.includes, relation] };
 
-        return query;
-    }
+    internal Query withIgnored(List<Object> names) => this with { ignored: [...this.ignored, ...names] };
 
-    internal Query withOrder(QueryText order, bool descending)
-    {
-        const query = this.copy();
-        query.orders = [order, ...query.orders];
-        query.descending = [descending, ...query.descending];
+    internal Query withSql(string sql, List<Any?> parameters) => this with { sql: sql, parameters: parameters };
 
-        return query;
-    }
+    internal Query withLimit(int count) =>
+        this with { limit: this.limit is int held ? global.min(held, count) : count };
 
-    internal Query withInclude(string relation)
-    {
-        const query = this.copy();
-        query.includes.add(relation);
+    internal Query withOffset(int count) =>
+        this with { limit: this.limit is int held ? global.max(held - count, 0) : null, offset: this.offset + count };
 
-        return query;
-    }
-
-    internal Query withIgnored(List<Object> names)
-    {
-        const query = this.copy();
-        query.ignored = [...query.ignored, ...names];
-
-        return query;
-    }
-
-    internal Query withSql(string sql, List<Any?> parameters)
-    {
-        const query = this.copy();
-        query.sql = sql;
-        query.parameters = parameters;
-
-        return query;
-    }
-
-    internal Query withLimit(int count)
-    {
-        const query = this.copy();
-        query.limit = this.limit is int held ? global.min(held, count) : count;
-
-        return query;
-    }
-
-    internal Query withOffset(int count)
-    {
-        const query = this.copy();
-        query.limit = this.limit is int held ? global.max(held - count, 0) : null;
-        query.offset = this.offset + count;
-
-        return query;
-    }
-
-    internal Query withPage(int index, int size)
-    {
-        const query = this.copy();
-        query.limit = size;
-        query.offset = (index - 1) * size;
-
-        return query;
-    }
+    internal Query withPage(int index, int size) => this with { limit: size, offset: (index - 1) * size };
 
     internal Query firstRow() => this.limit == 0 ? this : this.withLimit(1);
 
@@ -154,6 +95,9 @@ internal final class Query
         if (this.sql != null || !this.ignored.isEmpty()) {
             return null;
         }
+        if (this.filters.count() == 1 && this.orders.isEmpty() && this.includes.isEmpty()) {
+            return this.filters[0].template(dialect);
+        }
         string name = "";
         for (const filter of this.filters) {
             name = `${name}${filter.template(dialect)}\0`;
@@ -171,15 +115,17 @@ internal final class Query
     /// This query, with the place of each value in place of it.
     internal Query placed()
     {
-        const query = this.copy();
-        for (int index = 0; index < query.filters.count(); index++) {
-            query.filters[index] = query.filters[index].placed(index);
+        const texts = this.filters.count();
+        List<QueryText> filters = [];
+        for (int index = 0; index < texts; index++) {
+            filters.add(this.filters[index].placed(index));
         }
-        for (int index = 0; index < query.orders.count(); index++) {
-            query.orders[index] = query.orders[index].placed(query.filters.count() + index);
+        List<QueryText> orders = [];
+        for (int index = 0; index < this.orders.count(); index++) {
+            orders.add(this.orders[index].placed(texts + index));
         }
 
-        return query;
+        return this with { filters: filters, orders: orders };
     }
 
     internal Any? valueAt(ValuePlace place)
