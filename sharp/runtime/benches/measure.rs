@@ -30,8 +30,25 @@ pub fn part() -> (u32, u32) {
         .unwrap_or((0, 1))
 }
 
+/// The calls one run of a case under a few nanoseconds makes, so the loop around it counts for none of its time.
+pub const BATCH: u32 = 1000;
+
 /// Prints the case's CPU time per call, the least of five rounds of 20 ms, and the CRC-32 of what it answers.
-pub fn case<T>(name: &str, size: &str, answer: Option<&[u8]>, mut call: impl FnMut() -> T) {
+pub fn case<T>(name: &str, size: &str, answer: Option<&[u8]>, call: impl FnMut() -> T) {
+    timed(name, size, answer, 1, call);
+}
+
+/// As [`case`] times `call`, but [`BATCH`] calls a run, and prints the time of one.
+pub fn batch<T>(name: &str, size: &str, answer: &[u8], mut call: impl FnMut() -> T) {
+    timed(name, size, Some(answer), BATCH, || {
+        for _ in 0..BATCH {
+            black_box(call());
+        }
+    });
+}
+
+/// Prints the CPU time of one of the `per` calls `call` makes.
+fn timed<T>(name: &str, size: &str, answer: Option<&[u8]>, per: u32, mut call: impl FnMut() -> T) {
     if ROWS.as_deref().is_some_and(|rows| !rows.split(' ').any(|row| row.split_once('/') == Some((name, size)))) {
         return;
     }
@@ -62,7 +79,7 @@ pub fn case<T>(name: &str, size: &str, answer: Option<&[u8]>, mut call: impl FnM
         round += 1;
     }
     let answer = answer.map_or_else(|| "-".to_owned(), |answer| crc32fast::hash(answer).to_string());
-    println!("{name}\t{size}\t{best:.2}\t{answer}");
+    println!("{name}\t{size}\t{:.2}\t{answer}", best / f64::from(per));
 }
 
 pub const SHORT: &[u8] = b"Hello, PHP# world!";

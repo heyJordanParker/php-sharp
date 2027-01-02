@@ -60,6 +60,7 @@ use url::Url;
 mod measure;
 
 use measure::SHORT;
+use measure::batch;
 use measure::case;
 use measure::flag;
 use measure::joined;
@@ -77,6 +78,22 @@ const RAW: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').
 
 fn text(value: impl ToString) -> Vec<u8> {
     value.to_string().into_bytes()
+}
+
+/// `value` rounded to `places` decimals as PHP's `round` does, which looks how near a half the scaled value is before
+/// it trusts the whole number next to it.
+fn round(value: f64, places: usize) -> f64 {
+    const SHIFT: f64 = 4_503_599_627_370_496.0;
+    const POWERS: [f64; 8] = [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7];
+    let exponent = POWERS[places];
+    let size = (value * exponent).abs();
+    let whole = (size + SHIFT) - SHIFT;
+    let margin = size * 1e-15;
+    if size < 1e14 && (size - whole).abs() < 0.5 - margin {
+        whole.copysign(value) / exponent
+    } else {
+        (value * exponent).round() / exponent
+    }
 }
 
 fn space(byte: &u8) -> bool {
@@ -626,7 +643,8 @@ fn main() {
         answered!("substr", size, |v| v.to_vec(), &black_box(data)[7..data.len() - 1]);
         answered!("str_starts_with", size, |v| flag(v).to_vec(), black_box(data).starts_with(b"Hello"));
         answered!("str_ends_with", size, |v| flag(v).to_vec(), black_box(data).ends_with(b"world!"));
-        answered!("ord", size, |v| text(v), black_box(data).first().copied().map_or(0, i64::from));
+        let first = |data: &[u8]| data.first().copied().map_or(0, i64::from);
+        batch("ord", size, &text(first(data)), || first(black_box(data)));
         answered!("bin2hex", size, |v| v.into_bytes(), hex::encode(black_box(data)));
         answered!("strtolower", size, |v| v, black_box(data).to_ascii_lowercase());
         answered!("str_replace", size, |v| v.into_bytes(), black_box(string).replace('o', "00"));
@@ -1013,7 +1031,8 @@ fn main() {
         case("hypot", size, None, || black_box(value).hypot(black_box(3.5)));
         case("pi", size, None, || std::f64::consts::PI);
         case("log", size, None, || black_box(value).ln());
-        answered!("round", size, |v| format!("{v:.6}").into_bytes(), (black_box(value) * 100.0).round() / 100.0);
+        let rounded = format!("{:.6}", round(value, 2));
+        batch("round", size, rounded.as_bytes(), || round(black_box(value), black_box(2)));
         case("random_int", size, None, || {
             rand::Rng::random_range(&mut rand::rng(), black_box(1)..=black_box(1_000_000))
         });

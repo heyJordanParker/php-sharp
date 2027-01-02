@@ -60,6 +60,7 @@ use sharp_runtime::zlib;
 mod measure;
 
 use measure::SHORT;
+use measure::batch;
 use measure::case;
 use measure::flag;
 use measure::joined;
@@ -301,7 +302,7 @@ fn main() {
         answered!("substr", size, |v| v.to_vec(), string::substr(black_box(data), 7, length));
         answered!("str_starts_with", size, |v| flag(v).to_vec(), string::str_starts_with(black_box(data), b"Hello"));
         answered!("str_ends_with", size, |v| flag(v).to_vec(), string::str_ends_with(black_box(data), b"world!"));
-        answered!("ord", size, |v| text(v), string::ord(black_box(data)));
+        batch("ord", size, &text(string::ord(data)), || string::ord(black_box(data)));
         answered!("bin2hex", size, |v| v, string::bin2hex(black_box(data)));
         answered!("strtolower", size, |v| v, string::strtolower(black_box(data)));
         answered!("str_replace", size, |v| v, string::str_replace(&[b"o"], &[b"00"], black_box(data)));
@@ -547,12 +548,10 @@ fn main() {
         case("hypot", size, None, || black_box(value).hypot(black_box(3.5)));
         case("pi", size, None, || std::f64::consts::PI);
         case("log", size, None, || math::log(black_box(value), None).unwrap_or_default());
-        answered!(
-            "round",
-            size,
-            |v| format!("{v:.6}").into_bytes(),
-            math::round(black_box(value), 2, math::RoundingMode::HalfAwayFromZero)
-        );
+        let rounded = format!("{:.6}", math::round(value, 2, math::RoundingMode::HalfAwayFromZero));
+        batch("round", size, rounded.as_bytes(), || {
+            math::round(black_box(value), black_box(2), math::RoundingMode::HalfAwayFromZero)
+        });
         case("random_int", size, None, || random::random_int(black_box(1), black_box(1_000_000)));
     }
     for (size, value) in [("short", 255), ("long", i64::MAX)] {
