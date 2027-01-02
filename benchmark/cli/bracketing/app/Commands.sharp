@@ -1,0 +1,37 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int depth(string text)
+    {
+        let depth = 0;
+        let most = 0;
+        for (const letter of text.characters()) {
+            depth += letter.codePoints()[0] == 40 ? 1 : letter.codePoints()[0] == 41 ? -1 : 0;
+            most = depth > most ? depth : most;
+        }
+
+        return most;
+    }
+
+    private static string nested(int count) => count == 0 ? "x" : `(${Commands.nested(count - 1)}${count % 3 == 0 ? "()" : ""})`;
+
+    public ExitCode main()
+    {
+        let sum = 0;
+        for (let turn = 0; turn < 3000; turn++) {
+            const text = Commands.nested(turn % 20);
+            sum += Commands.depth(text) * text.length();
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,11 @@
+namespace App;
+
+internal class Record
+{
+    internal Record(
+        internal int id { get; },
+        internal string title { get; },
+        internal bool isDone { get; },
+        internal List<string> tags { get; },
+    ) {}
+}

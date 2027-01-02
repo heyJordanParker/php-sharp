@@ -1,0 +1,50 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<List<float>> spread(List<List<float>> cells)
+    {
+        List<List<float>> next = [];
+        for (let y = 0; y < cells.count(); y++) {
+            List<float> row = [];
+            for (let x = 0; x < cells[y].count(); x++) {
+                const isEdge = y == 0 || x == 0 || y == cells.count() - 1 || x == cells[y].count() - 1;
+                row.add(isEdge
+                    ? cells[y][x]
+                    : (cells[y - 1][x] + cells[y + 1][x] + cells[y][x - 1] + cells[y][x + 1]) * 0.25);
+            }
+            next.add(row);
+        }
+
+        return next;
+    }
+
+    public ExitCode main()
+    {
+        List<List<float>> cells = [];
+        for (let y = 0; y < 60; y++) {
+            List<float> row = [];
+            for (let x = 0; x < 60; x++) {
+                row.add(y == 0 ? 100.0 : x == 0 ? 50.0 : 0.0);
+            }
+            cells.add(row);
+        }
+        for (let turn = 0; turn < 300; turn++) {
+            cells = Commands.spread(cells);
+        }
+        let sum = 0.0;
+        for (const row of cells) {
+            sum += row.sumOf((cell) => cell);
+        }
+        this.console.writeLine(`${sum.round(4)}`);
+
+        return ExitCode.success;
+    }
+}

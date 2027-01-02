@@ -1,0 +1,66 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int size(List<string> rows, int start)
+    {
+        const width = rows[0].length();
+        Set<int> seen = [];
+        let count = 0;
+        List<int> waiting = [start];
+        while (waiting.isNotEmpty()) {
+            const at = waiting.removeLast();
+            const y = at / width;
+            const x = at % width;
+            if (!seen.add(at) || !rows[y].substring(x, x + 1).startsWith("#")) {
+                continue;
+            }
+            count++;
+            if (y > 0) {
+                waiting.add(at - width);
+            }
+            if (y < rows.count() - 1) {
+                waiting.add(at + width);
+            }
+            if (x > 0) {
+                waiting.add(at - 1);
+            }
+            if (x < width - 1) {
+                waiting.add(at + 1);
+            }
+        }
+
+        return count;
+    }
+
+    public ExitCode main()
+    {
+        let random = 5;
+        List<string> rows = [];
+        for (let y = 0; y < 50; y++) {
+            let row = "";
+            for (let x = 0; x < 60; x++) {
+                random = random * 48271 % 2147483647;
+                row += random / 16 % 5 < 3 ? "#" : ".";
+            }
+            rows.add(row);
+        }
+        let largest = 0;
+        let sum = 0;
+        for (let at = 0; at < 3000; at += 31) {
+            const size = Commands.size(rows, at);
+            sum += size;
+            largest = size > largest ? size : largest;
+        }
+        this.console.writeLine(`${sum} ${largest}`);
+
+        return ExitCode.success;
+    }
+}

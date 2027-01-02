@@ -1,0 +1,38 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string quoted(string text) => `"${text.replace("\\", "\\\\").replace("\"", "\\\"")}"`;
+
+    private static string written(Record record)
+    {
+        const tags = record.tags.map((tag) => Commands.quoted(tag)).join(",");
+
+        return `{"id":${record.id},"title":${Commands.quoted(record.title)},"done":${record.isDone},"tags":[${tags}]}`;
+    }
+
+    public ExitCode main()
+    {
+        List<Record> records = [];
+        for (let at = 0; at < 800; at++) {
+            const tags = at % 3 == 0 ? ["new", "small \"one\""] : at % 3 == 1 ? ["old"] : [];
+            records.add(new Record(at, `task "${at}" of many`, at % 2 == 0, tags));
+        }
+        let length = 0;
+        let last = "";
+        for (let round = 0; round < 8; round++) {
+            last = `[${records.map((record) => Commands.written(record)).join(",")}]`;
+            length += last.length();
+        }
+        this.console.writeLine(`${length} ${last.substring(0, 60)}`);
+
+        return ExitCode.success;
+    }
+}
