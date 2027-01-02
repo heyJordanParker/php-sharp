@@ -356,15 +356,23 @@ impl Front<'_, '_> {
                 reading(reader)
             }
             Some(classes) => {
+                // A built-in type's value is the one that is given.
+                let (is_any, other) = match read {
+                    Concrete::Value(Type::Mixed) => {
+                        (true, self.reader(tables, &read, false, from).map_or_else(|_| local(input), &reading))
+                    }
+                    _ => (false, not_compiled("this class", Type::Object)),
+                };
                 let mut arms = Vec::new();
                 for (class_text, instance) in classes {
                     let reader = self.reader(tables, &Concrete::Object(instance.clone()), false, from);
                     let named = String::from_utf8_lossy(class_text);
                     let arm = reader.map_or_else(|_| not_compiled(&named, Type::Object), &reading);
+                    let arm = if is_any { mir::Expression::Boxed(Type::Object, Box::new(arm)) } else { arm };
                     arms.push((class_text.clone(), arm));
                 }
 
-                by_text(arms, mir::Local(0), &not_compiled("this class", Type::Object))
+                by_text(arms, mir::Local(0), &other)
             }
         };
         let out = written.local(read.kind());
@@ -383,7 +391,7 @@ impl Front<'_, '_> {
     /// Each class a class value of the type can name, by its text, when it can name more than the type itself.
     fn classes_below(&self, tables: &Tables, read: &Concrete) -> Option<Vec<(Vec<u8>, Instance)>> {
         let bound = match read {
-            Concrete::Value(Type::Object) => None,
+            Concrete::Value(Type::Object | Type::Mixed) => None,
             Concrete::Object(instance) if instance.arguments.is_empty() => Some(instance.class.clone()),
             _ => return None,
         };
@@ -399,6 +407,10 @@ impl Front<'_, '_> {
             // A family's variant is read by its tag, so a bound that is a class leaves it to its family.
             let by_tag = bound.is_some() && template.variant.is_some();
             if !template.type_parameters.is_empty() || template.is_abstract || by_tag {
+                continue;
+            }
+            // A value of any type is one of a column of the database, which holds no object of a class.
+            if matches!(read, Concrete::Value(Type::Mixed)) && !matches!(template.kind, Kind::Enum | Kind::Struct) {
                 continue;
             }
             // A `parse` that takes more than the value, as `Int.parse` does, reads a number and builds no object.

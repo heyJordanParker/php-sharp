@@ -1513,6 +1513,8 @@ struct Container<'tables> {
     classes: &'tables HashMap<Instance, Arc<ClassInfo>>,
     /// A web app's singletons.
     kept: Option<&'tables mut Kept>,
+    /// The local that holds the request this builds the services of, whether one of them takes it, or none outside one.
+    request: Option<(mir::Local, bool)>,
     /// Whether this builds the singletons alone, as a web app's thread does when it starts.
     starting: bool,
     /// The field of the singleton list being built.
@@ -1624,6 +1626,17 @@ impl Container<'_> {
             candidates.retain(|&index| bindings[index].test.is_some());
         }
         let own = candidates.iter().any(|&index| !bindings[index].library);
+        // The library binds the request, which its scope holds from the start.
+        if let Some((request, is_taken)) = &mut self.request
+            && !own
+            && matches!(parameter, Written::Class(class, _) if class == web::CONTEXT.as_bytes())
+        {
+            *is_taken = true;
+            // No singleton takes it.
+            let request = mir::Expression::Local(*request);
+
+            return Ok(if self.starting { mir::Expression::Null(Type::Object) } else { request });
+        }
         candidates.retain(|&index| bindings[index].library != own);
         // Of one module, a binding for the class wins over one for any class.
         let pick = |environment: Option<&[u8]>| {
@@ -2493,9 +2506,10 @@ impl Tables {
                     signatures: &signatures,
                     classes: &classes,
                     kept: kept.as_mut(),
+                    request: (entry == web::ENTRY).then_some((mir::Local(0), false)),
                     starting: false,
                     keeping: None,
-                    locals: Vec::new(),
+                    locals: if entry == web::ENTRY { vec![Type::Object] } else { Vec::new() },
                     built: HashMap::default(),
                     choices: 0,
                     test: None,
@@ -2507,25 +2521,27 @@ impl Tables {
                 // A web program's `main` takes the request it answers, spec section 27.
                 let asks = inheritance::implementation(&templates, &signatures, &instance, PROGRAM_ENTRY.as_bytes())
                     .is_some_and(|main| !main.parameters.is_empty());
-                if entry == web::ENTRY && asks {
-                    let feature = Instance { class: web::FEATURE.as_bytes().to_vec(), arguments: Vec::new() };
-                    let context = inheritance::implementation(&templates, &signatures, &feature, b"context")
-                        .ok_or_else(|| "The standard library has no native request.".to_owned())?;
-                    let made = container.object(&feature)?;
-                    receiver.push(mir::Expression::Call(context.id, vec![made]));
+                let asks = entry == web::ENTRY && asks;
+                let request = container.request.filter(|(_, is_taken)| *is_taken || asks).map(|(request, _)| request);
+                let context = match request {
+                    Some(_) => {
+                        let feature = Instance { class: web::FEATURE.as_bytes().to_vec(), arguments: Vec::new() };
+                        let context = inheritance::implementation(&templates, &signatures, &feature, b"context")
+                            .ok_or_else(|| "The standard library has no native request.".to_owned())?;
+
+                        Some(mir::Expression::Call(context.id, vec![container.object(&feature)?]))
+                    }
+                    None => None,
+                };
+                if asks {
+                    receiver.extend(request.map(mir::Expression::Local));
                 }
                 // The route a web program's `main` matched runs once `main` returns, spec section 29.
                 let routes = Instance { class: ROUTES.to_vec(), arguments: Vec::new() };
-                let dispatched = (entry == web::ENTRY && asks)
+                let dispatched = asks
                     .then(|| inheritance::implementation(&templates, &signatures, &routes, b"dispatch"))
                     .flatten()
                     .and_then(|dispatch| Some((dispatch.id, dispatch.gives?)));
-                let context = dispatched.and_then(|_| receiver.pop());
-                if context.is_some() {
-                    container.locals.push(Type::Object);
-                    receiver.push(mir::Expression::Local(mir::Local(container.locals.len() - 1)));
-                }
-                let asked = receiver.last().cloned();
                 let mut call = mir::Expression::Call(main, receiver);
                 let mut returns = returns;
                 // An `ExitCode` is the status its `code` holds.
@@ -2544,14 +2560,15 @@ impl Tables {
                     Some(gives) => start_of(mir::Expression::Await(Box::new(call), gives), gives),
                     None => start_of(call, returns),
                 };
+                if let (Some(request), Some((dispatch, gives))) = (request, dispatched) {
+                    dispatching(&mut start, request, dispatch, gives);
+                }
                 let held = |(local, dispose)| (mir::Expression::Local(local), dispose);
                 let disposed = std::mem::take(&mut container.disposed).into_iter().map(held).collect();
                 start.body = disposing(std::mem::take(&mut start.body), disposed);
                 start.locals = std::mem::take(&mut container.locals);
-                if let (Some((dispatch, gives)), Some(context), Some(mir::Expression::Local(held))) =
-                    (dispatched, context, asked)
-                {
-                    dispatching(&mut start, held, context, dispatch, gives);
+                if let (Some(request), Some(context)) = (request, context) {
+                    start.body.insert(0, mir::Statement::Set(request, context));
                 }
                 if container.kept.is_some() {
                     // A thread that answers requests builds every singleton when it starts, spec section 7.
@@ -2576,6 +2593,7 @@ impl Tables {
                 signatures: &signatures,
                 classes: &classes,
                 kept: None,
+                request: Some((mir::Local(0), true)),
                 starting: false,
                 keeping: None,
                 // The context the call gives is the function's one parameter.
@@ -2605,15 +2623,15 @@ impl Tables {
                 Some(gives) => start_of(mir::Expression::Await(Box::new(call), gives), gives),
                 None => start_of(call, returns),
             };
+            if let Some((dispatch, gives)) = dispatched {
+                dispatching(&mut function, context, dispatch, gives);
+            }
             let held = |(local, dispose)| (mir::Expression::Local(local), dispose);
             let disposed = std::mem::take(&mut container.disposed).into_iter().map(held).collect();
             function.body = disposing(std::mem::take(&mut function.body), disposed);
             function.locals = std::mem::take(&mut container.locals);
             function.parameters = 1;
             function.name = b"front".to_vec();
-            if let Some((dispatch, gives)) = dispatched {
-                dispatching(&mut function, context, mir::Expression::Local(context), dispatch, gives);
-            }
             let id = mir::FunctionId(next);
             next += 1;
             equality_functions.push((id, function));
@@ -2627,6 +2645,7 @@ impl Tables {
                 signatures: &signatures,
                 classes: &classes,
                 kept: None,
+                request: None,
                 starting: false,
                 keeping: None,
                 locals: Vec::new(),
@@ -4523,21 +4542,14 @@ fn returned<'code, 'program>(block: &'code Block<'program>) -> Vec<&'code Expres
         .collect()
 }
 
-/// Has `start` keep the request's `context` in `held` for `main`, then run the route `main` matched.
-fn dispatching(
-    start: &mut mir::Function,
-    held: mir::Local,
-    context: mir::Expression,
-    dispatch: mir::FunctionId,
-    gives: Option<Type>,
-) {
+/// Has `start` run the route that `main` matched for the request in `held`.
+fn dispatching(start: &mut mir::Function, held: mir::Local, dispatch: mir::FunctionId, gives: Option<Type>) {
     let matched = mir::Expression::Runtime("sharp_route_matched", Type::Bool, Vec::new());
     let call = mir::Expression::Call(dispatch, vec![mir::Expression::Local(held)]);
     let run = mir::Statement::Evaluate(mir::Expression::Await(Box::new(call), gives));
     let route = mir::Statement::If { condition: matched, then: vec![run], otherwise: Vec::new() };
     let end = start.body.len().saturating_sub(1);
     start.body.insert(end, route);
-    start.body.insert(0, mir::Statement::Set(held, context));
 }
 
 /// The `==` of the struct: each field equals the other's, by its own `==` where it is a struct.
@@ -6249,24 +6261,30 @@ impl<'program, 'check> Front<'program, 'check> {
 
     /// What a parameter of the type takes when a call leaves out an argument of `fallback`.
     fn filled_default(&self, tables: &Tables, fallback: &Fallback, kind: Type) -> Option<mir::Expression> {
-        let Fallback::Made(class, arguments) = fallback else {
-            return fallback.value(kind, &tables.classes);
+        let (class, method, arguments) = match fallback {
+            Fallback::Made(class, arguments) => (class, CONSTRUCTOR, arguments),
+            Fallback::Static(class, method, arguments) => (class, method.as_slice(), arguments),
+            _ => return fallback.value(kind, &tables.classes),
         };
-        if kind != Type::Object {
-            return None;
-        }
         let instance = Instance { class: class.clone(), arguments: Vec::new() };
-        let constructor = self.method_of(tables, &instance, CONSTRUCTOR, Vec::new())?;
-        if constructor.parameters.len() != arguments.len() {
+        let called = self.method_of(tables, &instance, method, Vec::new())?;
+        // The last of what it takes are the ones with a default of their own.
+        let required = called.parameters.len().checked_sub(called.optional.len())?;
+        if called.variadic.is_some() || arguments.len() < required || arguments.len() > called.parameters.len() {
             return None;
         }
         let arguments = arguments
             .iter()
-            .zip(&constructor.parameters)
+            .chain(&called.optional[arguments.len() - required..])
+            .zip(&called.parameters)
             .map(|(argument, kind)| self.filled_default(tables, argument, *kind))
             .collect::<Option<_>>()?;
+        if matches!(fallback, Fallback::Static(..)) {
+            return (called.is_static && called.returns == Some(kind))
+                .then(|| mir::Expression::Call(called.id, arguments));
+        }
 
-        Some(mir::Expression::New(self.info(tables, &instance)?.id, constructor.id, arguments))
+        (kind == Type::Object).then_some(mir::Expression::New(self.info(tables, &instance)?.id, called.id, arguments))
     }
 
     /// The case `access` names, when it names one.
@@ -7561,29 +7579,35 @@ impl<'program, 'check> Front<'program, 'check> {
                     Expression::Identifier(name) => name,
                     _ => return Err(OTHER),
                 };
-                let mut arguments = Vec::new();
-                for argument in made.argument_list.iter().flat_map(|list| list.arguments.iter()) {
-                    let Argument::Positional(argument) = argument else {
-                        return Err("A named argument");
-                    };
-                    arguments.push(self.written_value(argument.value)?);
-                }
+                let arguments = match &made.argument_list {
+                    Some(list) => self.written_values(list)?,
+                    None => Vec::new(),
+                };
 
                 Fallback::Made(self.checked.names().get(name).to_ascii_lowercase(), arguments)
             }
-            // A static method with nothing to give it runs each time a call leaves the parameter out.
+            // A static method runs each time a call leaves the parameter out.
             Expression::Call(Call::Method(call)) => match (call.object, &call.method) {
                 (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(method))
-                    if call.argument_list.arguments.is_empty()
-                        && matches!(self.checked.names().binding(&name.name), Some(Binding::Class)) =>
+                    if matches!(self.checked.names().binding(&name.name), Some(Binding::Class)) =>
                 {
                     let class = self.checked.names().get(&name.name).to_ascii_lowercase();
-                    Fallback::Static(class, method.value.to_vec())
+                    Fallback::Static(class, method.value.to_vec(), self.written_values(&call.argument_list)?)
                 }
                 _ => return Err(OTHER),
             },
             _ => return Err(OTHER),
         })
+    }
+
+    fn written_values(&self, list: &ArgumentList<'_>) -> Result<Vec<Fallback>, &'static str> {
+        list.arguments
+            .iter()
+            .map(|argument| match argument {
+                Argument::Positional(argument) => self.written_value(argument.value),
+                Argument::Named(_) => Err("A named argument"),
+            })
+            .collect()
     }
 
     fn is_current_position(&self, call: &MethodCall<'_>) -> bool {
@@ -10924,6 +10948,12 @@ impl<'program, 'check> Front<'program, 'check> {
             {
                 return Ok(value);
             }
+            if let Expression::Access(Access::Property(access)) = expression.unparenthesized()
+                && matches!(function_of(kind), Some((_, Some(Type::Async))))
+                && let Some(value) = self.method_value(body, expression, access, true)?
+            {
+                return Ok(value);
+            }
             if let Expression::ConstantAccess(name) = expression.unparenthesized()
                 && body.read(name.name.value()).is_some_and(|(_, held)| held != kind)
             {
@@ -11328,7 +11358,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 {
                     return Ok(value);
                 }
-                if let Some(value) = self.method_value(body, expression, access)? {
+                if let Some(value) = self.method_value(body, expression, access, false)? {
                     return Ok(value);
                 }
                 if let Some(value) = self.built_constant(body, expression, access)? {
@@ -13478,7 +13508,10 @@ impl<'program, 'check> Front<'program, 'check> {
                 && let Some(Argument::Positional(first)) = arguments.arguments.first()
                 && self.type_of(body, first.value)? != Type::Text
             {
-                return self.refuse(expression, "`intval` of other than a `string`");
+                return match self.table_call(body, expression, name.value, arguments)? {
+                    Some(call) => Ok(call),
+                    None => self.refuse(expression, "`intval` of other than a `string`"),
+                };
             }
             let mut variadic = matches!(builtin.symbol, "sharp_sprintf_values" | "sharp_pack").then_some(Type::Mixed);
             // `pack` of a spread `List<int>` takes the list as it is.
@@ -15035,8 +15068,10 @@ impl<'program, 'check> Front<'program, 'check> {
         }
         let parameters = body.locals.len();
         let mut statements = self.shared_parameters(&mut body, &declared);
-        let value = self.expression_as(&mut body, value, Some(Type::Object))?;
-        statements.push(mir::Statement::Return(Some(value)));
+        statements.push(match value.unparenthesized() {
+            Expression::Throw(throw) => mir::Statement::Throw(self.thrown(&mut body, throw.exception)?),
+            value => mir::Statement::Return(Some(self.expression_as(&mut body, value, Some(Type::Object))?)),
+        });
 
         Ok((
             number,
@@ -15280,12 +15315,13 @@ impl<'program, 'check> Front<'program, 'check> {
     }
 
     /// `object.name` as a value, where the object has a method of the name: a function that holds the object and calls
-    /// it. None for another member.
+    /// it. None for another member. One that is `awaited` gives what the method gives as an `Async`.
     fn method_value(
         &self,
         body: &mut Body<'_>,
         expression: &Expression<'_>,
         access: &PropertyAccess<'_>,
+        awaited: bool,
     ) -> Result<Option<mir::Expression>, Unsupported> {
         let tables = body.tables;
         let ClassLikeMemberSelector::Identifier(name) = &access.property else {
@@ -15324,7 +15360,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 parameters: parameters.len() + 1,
                 locals: std::iter::once(Type::Object).chain(parameters).collect(),
                 returns,
-                asynchronous: false,
+                asynchronous: awaited && returns != Some(Type::Async),
                 yields: None,
                 body: vec![statement],
             },
@@ -15623,15 +15659,8 @@ impl<'program, 'check> Front<'program, 'check> {
         for (index, value) in filled.into_iter().enumerate() {
             let fallback = || {
                 let fallback = optional.get(index.checked_sub(required)?)?;
-                let Fallback::Static(class, method) = fallback else {
-                    return self.omitted(tables, expression, fallback, parameters[index]);
-                };
-                let instance = Instance { class: class.clone(), arguments: Vec::new() };
-                let called = self.method_of(tables, &instance, method, Vec::new())?;
-                let fits =
-                    called.is_static && called.parameters.is_empty() && called.returns == Some(parameters[index]);
 
-                fits.then(|| mir::Expression::Call(called.id, Vec::new()))
+                self.omitted(tables, expression, fallback, parameters[index])
             };
             let Some(value) = value.or_else(fallback) else {
                 return self.refuse(expression, "A call that leaves out an argument of this default value");
@@ -15836,8 +15865,8 @@ enum Fallback {
     EmptyList,
     /// The case of the enum, a lowercase name.
     Case(Vec<u8>, Vec<u8>),
-    /// What the class's static method of the name, which takes nothing, gives.
-    Static(Vec<u8>, Vec<u8>),
+    /// What the class's static method of the name gives for the written arguments.
+    Static(Vec<u8>, Vec<u8>, Vec<Fallback>),
     /// The operator of two written `int`s.
     Arithmetic(mir::Binary, Box<Fallback>, Box<Fallback>),
     /// A `new` of the class, a lowercase name, with written arguments.

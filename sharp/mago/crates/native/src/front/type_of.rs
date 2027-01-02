@@ -207,6 +207,10 @@ pub(super) fn type_text(templates: &Declarations, interfaces: &Declarations, fou
         Concrete::Map(key, value) => wrapped(b"Map", &[key, value]),
         // `Any?` is nullable already.
         Concrete::Nullable(held) if matches!(**held, Concrete::Value(Type::Mixed)) => text(held),
+        // A type parameter is written with its bound, whose own `?` is no null of the parameter.
+        Concrete::Nullable(held) if matches!(&**held, Concrete::Object(of) if of.class.contains(&b':')) => {
+            Some([b"(", text(held)?.as_slice(), b")?"].concat())
+        }
         Concrete::Nullable(held) => Some([text(held)?.as_slice(), b"?"].concat()),
         Concrete::Function(returns, parameters, effects) => {
             let returns = match returns {

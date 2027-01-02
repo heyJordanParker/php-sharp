@@ -11,6 +11,9 @@ pub const ENTRY: &str = "app/Web.sharp";
 /// The class whose `context` method makes the `HttpContext` that `main` takes, by its key.
 pub const FEATURE: &str = "sharp\\net\\systemhttpresponsefeature";
 
+/// The class of the request, by its key.
+pub(crate) const CONTEXT: &str = "sharp\\net\\httpcontext";
+
 /// The class of `context.response`.
 pub(crate) const RESPONSE: &str = "Sharp\\Net\\HttpResponseWriter";
 

@@ -227,7 +227,12 @@ fn write(program: &Program, kind: Kind<'_>, object: &Path) -> Result<(), String>
 
     // The check's time grows faster than the module, so a release build leaves it out, as rustc does.
     if cfg!(debug_assertions) {
-        module.verify().map_err(|message| message.to_string())?;
+        module.verify().map_err(|message| {
+            let wrong = module.get_functions().find(|function| !function.verify(false));
+            let named = wrong.map_or_else(String::new, |function| function.get_name().to_string_lossy().into_owned());
+
+            format!("{named}: {message}")
+        })?;
     }
 
     if let Kind::Page { runtime, .. } = kind {

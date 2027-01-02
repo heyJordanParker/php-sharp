@@ -118,8 +118,12 @@ public final class RoutePath<TRoute : Object> : Endpoint
 
     public Url link(TRoute? route = null) => Url.ofPath(this.path(route));
 
-    private static Any? read(Object route, Field field) =>
-        Internal.readProperty(route, field.declaringClass, field.name);
+    private static Any? read(Object route, Field field)
+    {
+        const value = Internal.readProperty(route, field.declaringClass, field.name);
+
+        return value is Object ? field.type.nonNullable().encode(value) : value;
+    }
 
     internal Map<int|string, Any?>? values(List<string> given)
     {

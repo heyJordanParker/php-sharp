@@ -2301,6 +2301,7 @@ namespace App;
 
 import Sharp.Data.Key;
 import Sharp.Data.Table;
+import Sharp.Time.Instant;
 
 [Table("orders")]
 internal class Order
@@ -2309,6 +2310,17 @@ internal class Order
     public late int id { get; private set; }
     public string customer { get; set; } = "";
     public int cents { get; set; } = 0;
+    public Standing standing { get; set; } = Standing.Open;
+    public Instant? paid { get; set; } = null;
+}
+SHARP
+cat > app/Standing.sharp <<'SHARP'
+namespace App;
+
+internal enum Standing : string
+{
+    case Open = "open";
+    case Paid = "paid";
 }
 SHARP
 # A row makes this class through its constructor, and writes the key after it.
@@ -2351,6 +2363,7 @@ import PDOException;
 import Sharp.InvalidOperationException;
 import Sharp.IO.Console;
 import Sharp.Text.Regex;
+import Sharp.Time.Instant;
 
 public class Commands
 {
@@ -2387,7 +2400,9 @@ public class Commands
             this.console.writeLine(failure.getMessage());
         }
         await this.database.execute("DROP TABLE IF EXISTS orders");
-        await this.database.execute("CREATE TABLE orders (id serial PRIMARY KEY, customer text, cents int)");
+        await this.database.execute(
+            "CREATE TABLE orders (id serial PRIMARY KEY, customer text, cents int, standing text DEFAULT 'open', paid timestamptz)",
+        );
         await this.database.execute("INSERT INTO orders (customer, cents) VALUES ('a', 1), ('b', 2)");
         const shop = new Shop(this.database);
         const least = 1;
@@ -2401,6 +2416,16 @@ public class Commands
         for (const order of await shop.orders.filter(o => named.matches(o.customer)).toList()) {
             this.console.writeLine(`${order.id} ${order.customer} matched`);
         }
+        const made = new Order();
+        made.customer = "c";
+        made.standing = Standing.Paid;
+        made.paid = Instant.parse("2026-01-02T03:04:05.5Z").unwrap();
+        shop.orders.add(made);
+        await shop.saveChanges();
+        const paid = Standing.Paid;
+        const again = await new Shop(this.database).orders.filter(o => o.standing == paid).first();
+        this.console.writeLine(`${made.id} ${again.id} ${again.standing.value} ${again.paid?.toString() ?? "-"}`);
+        this.console.writeLine(`${await shop.orders.filter(o => o.standing == paid).count()}`);
         try {
             this.console.writeLine(`${new Order().id}`);
         } catch (InvalidOperationException unset) {
@@ -2432,13 +2457,15 @@ SQLSTATE[23505]: duplicate key value violates unique constraint "t_pkey"
 2 b 2
 2 b 2 sold
 2 b matched
+3 3 paid 2026-01-02T03:04:05.500Z
+1
 App.Order.id is read before its first write.
 OUTPUT
 echo "The native program read and wrote PostgreSQL as the engine does."
 
 # A web program's requests query on their worker's loop, so four on each processor that each wait a second in the
 # database hold no thread. They share each worker's one connection, so they take turns on it.
-rm app/Order.sharp app/Sale.sharp app/Shop.sharp
+rm app/Order.sharp app/Standing.sharp app/Sale.sharp app/Shop.sharp
 cat > app/Web.sharp <<'SHARP'
 namespace App;
 
@@ -2949,8 +2976,9 @@ if [[ $(sed 's| /[^ ]*/php[A-Za-z0-9]*$||' <<< "$posted") != "$expected" ]]; the
   exit 1
 fi
 echo "The native web program read a posted form and its uploaded files."
-# The app `sharp new web` creates, with a typed route in a group whose filter may answer for it, and a query that a
-# service behind an interface answers.
+# The app `sharp new web` creates, with a typed route in a group whose filter may answer for it, a query that a
+# service behind an interface answers, a route of a service that takes the request and is disposed after it, and a link
+# that holds an enum.
 cd "$project"
 "$sharp" new web routed
 cd routed
@@ -2981,6 +3009,86 @@ namespace App.Home;
 internal class FixedItems : Items
 {
     public async int count(ItemRoute route) => route.id * 2;
+}
+SHARP
+cat > app/Home/Kind.sharp <<'SHARP'
+namespace App.Home;
+
+internal enum Kind : string
+{
+    case Old = "old";
+    case New = "new";
+}
+SHARP
+cat > app/Home/Search.sharp <<'SHARP'
+namespace App.Home;
+
+internal struct Search
+{
+    internal Search(internal Kind kind { get; }, internal Kind? other { get; } = null, internal int page { get; } = 1) {}
+}
+SHARP
+cat > app/Home/Visit.sharp <<'SHARP'
+namespace App.Home;
+
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.RoutePath;
+import Sharp.Net.Routes;
+import Sharp.Time.Duration;
+
+public class Visit : Disposable
+{
+    private static RoutePath<Search> search { get; } = new RoutePath<Search>("/find/{kind}");
+
+    private bool disposed = false;
+
+    public Visit(private HttpContext context) {}
+
+    public void map(HttpContext context)
+    {
+        new Routes(context)
+            .get(new RoutePath<ItemRoute>("/visit/{id}"), this.show)
+            .get(Visit.search, (HttpContext c, Search search) => HttpResponse.text(Visit.search.path(search)));
+    }
+
+    public void dispose()
+    {
+        this.disposed = true;
+    }
+
+    private HttpResponse show(HttpContext c, ItemRoute route) => HttpResponse.text(this.said(route.id));
+
+    private string said(int id, Duration length = Duration.ofMinutes(2)) =>
+        `${this.context.request.method.value} ${id} ${length.seconds} ${this.disposed}`;
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+import App.Home.Visit;
+
+module
+{
+    scoped Visit = Visit;
+}
+SHARP
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import App.Home.HomeRoutes;
+import App.Home.Visit;
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public Web(private Visit visit) {}
+
+    public void main(HttpContext context)
+    {
+        HomeRoutes.map(context);
+        this.visit.map(context);
+    }
 }
 SHARP
 cat > app/Home/HomeRoutes.sharp <<'SHARP'
@@ -3039,7 +3147,7 @@ server=$!
 read -r -t 30 _ _ _ address < routes-address
 local asked answers=""
 for asked in "GET /" "GET /about/3" "GET /shop/7" "GET /shop/x" "POST /shop/7" "DELETE /shop/7" "GET /count/4" \
-  "GET /none"; do
+  "GET /visit/5" "GET /find/new?other=old" "GET /find/new" "GET /none"; do
   output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --request "${asked% *}" \
     --write-out ' %{http_code}' "${address%/}${asked#* }")"
   answers+="$asked:$output"$'\n'
@@ -3053,6 +3161,9 @@ GET /shop/x:404
 POST /shop/7:405
 DELETE /shop/7:403
 GET /count/4:8 200
+GET /visit/5:GET 5 120 false 200
+GET /find/new?other=old:/find/new?other=old&page=1 200
+GET /find/new:/find/new?page=1 200
 GET /none:404'
 # A segment that is no `int` matches no route, as the field's type is its constraint.
 if [[ $(sed 's|: \([0-9]*\)$|:\1|' <<< "${answers%$'\n'}") != "$expected" ]]; then

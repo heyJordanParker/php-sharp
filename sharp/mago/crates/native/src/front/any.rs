@@ -415,6 +415,16 @@ impl<'program> Front<'program, '_> {
             Hint::Nullable(nullable) if matches!(nullable.hint, Hint::Mixed(_)) => nullable.hint,
             argument => argument,
         };
+        // The standard library reads the types of an entity's columns, which the build wrote, as `List<string>`.
+        if matches!(argument, Hint::Mixed(_)) && self.checked.file().is_standard_library {
+            let value = Box::new(mir::Expression::Local(held));
+
+            return Some((
+                mir::Expression::IsKind(Type::Text, value.clone()),
+                mir::Expression::Unboxed(Type::Text, value),
+                Type::Text,
+            ));
+        }
         let named = match self.collection_values(body, argument) {
             Some(named) => named,
             None => self.class_values(body, argument)?,

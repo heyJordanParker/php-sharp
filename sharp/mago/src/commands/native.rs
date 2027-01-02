@@ -670,6 +670,21 @@ impl Named {
             });
             self.made.extend(hints);
         }
+        // What `Json.parse` and a form make of an app's class holds a value of each type its fields have.
+        let fields = Node::Program(program).filter_map(|node| match node {
+            Node::FunctionLikeParameter(parameter) if members && !parameter.modifiers.is_empty() => {
+                parameter.hint.as_ref().map(Node::Hint)
+            }
+            Node::Property(property) if members => property.hint().map(Node::Hint),
+            _ => None,
+        });
+        for field in fields {
+            let hints = field.filter_map(|node| match node {
+                Node::Hint(Hint::Identifier(name)) => names.resolve(name).map(<[u8]>::to_ascii_lowercase),
+                _ => None,
+            });
+            self.made.extend(hints);
+        }
         // An attribute of the app's is made where reflection reads it, which may be in the library alone.
         let attributes = Node::Program(program).filter_map(|node| match node {
             Node::Attribute(attribute) if members => names.resolve(&attribute.name).map(<[u8]>::to_ascii_lowercase),

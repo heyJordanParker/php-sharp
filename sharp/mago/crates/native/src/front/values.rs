@@ -9,7 +9,6 @@ use super::Concrete;
 use super::Fallback;
 use super::Front;
 use super::Instance;
-use super::Kind;
 use super::STARTED;
 use super::Specialization;
 use super::Tables;
@@ -751,16 +750,12 @@ fn refused_access(
     Some(throws(Exception::InvalidOperation, message, gives))
 }
 
-/// Whether a value of the type `kind` is held as a value of any type: a built-in type, an object of a class, or one of
-/// them or null.
+/// Whether a value of the type `kind` is held as a value of any type: a built-in type, an object of a class, a struct or
+/// an enum, or one of them or null.
 fn is_boxed(tables: &Tables, kind: &Concrete) -> bool {
     match kind {
         Concrete::Value(_) => true,
-        Concrete::Object(instance) => {
-            let class = tables.templates.get(&instance.class);
-
-            instance.arguments.is_empty() && class.is_some_and(|class| class.kind == Kind::Class)
-        }
+        Concrete::Object(instance) => instance.arguments.is_empty() && tables.templates.contains_key(&instance.class),
         Concrete::Nullable(inner) => !matches!(**inner, Concrete::Nullable(_)) && is_boxed(tables, inner),
         _ => false,
     }
