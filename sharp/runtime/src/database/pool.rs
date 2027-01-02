@@ -16,6 +16,7 @@ use std::sync::atomic::AtomicU32;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use std::time::Instant;
 
 use tokio_postgres::Config;
 
@@ -40,6 +41,15 @@ const QUEUE: usize = 32;
 
 /// How many connections quick reads alone open.
 const FEW: usize = 4;
+
+/// How many connections a thread has in use before what comes next waits for one of them to be given back. Transactions
+/// that run side by side past a few for each processor only wait for each other's locks in the server.
+const ENOUGH: usize = 8;
+
+/// How often a thread looks at what waits: where nothing that waited got a connection since the last look, all of it goes
+/// on beside the others, and where the first has waited for long, one more does.
+const LOOK: Duration = Duration::from_millis(10);
+const LONG: Duration = Duration::from_millis(100);
 
 /// Everything `DISCARD ALL` does but `DEALLOCATE ALL`, as Npgsql sends it on a connection that keeps prepared
 /// statements.
@@ -92,8 +102,13 @@ pub(super) struct Pool {
     address: Arc<Address>,
     members: RefCell<Vec<Rc<Connection>>>,
     opening: Cell<usize>,
-    waiting: RefCell<VecDeque<Waiting>>,
+    /// What waits for a connection, and since when.
+    waiting: RefCell<VecDeque<(Waiting, Instant)>>,
     sessions: RefCell<Vec<Session>>,
+    /// How many connections may be in use now, and how often one that waited got its own.
+    allowed: Cell<usize>,
+    served: Cell<usize>,
+    is_watched: Cell<bool>,
     is_tidied: Cell<bool>,
 }
 
@@ -111,6 +126,9 @@ impl Pool {
             opening: Cell::default(),
             waiting: RefCell::default(),
             sessions: RefCell::default(),
+            allowed: Cell::new(ENOUGH),
+            served: Cell::default(),
+            is_watched: Cell::default(),
             is_tidied: Cell::default(),
         }
     }
@@ -243,7 +261,7 @@ impl Pool {
                 Some(connection) => Some(Rc::clone(connection)),
                 // It waits for one already.
                 None if session.waiting.len() > 1 => return,
-                None => self.idle(),
+                None => self.next(),
             }
         };
         match connection {
@@ -290,6 +308,17 @@ impl Pool {
         members.iter().find(|connection| connection.is_free() && connection.load() == 0).map(Rc::clone)
     }
 
+    /// A connection for the next owner of a session, where nothing waited for one before and no more are in use than may
+    /// be.
+    fn next(&self) -> Option<Rc<Connection>> {
+        (self.waiting.borrow().is_empty() && self.taken() < self.allowed.get()).then(|| self.idle()).flatten()
+    }
+
+    /// How many connections someone has for itself.
+    fn taken(&self) -> usize {
+        self.members.borrow().iter().filter(|connection| connection.is_taken.get()).count()
+    }
+
     /// Runs the statement on a connection that no one has for itself.
     fn give(self: &Rc<Self>, job: Job) {
         if !job.sql.is_quick() {
@@ -318,25 +347,77 @@ impl Pool {
     }
 
     fn wait(self: &Rc<Self>, waiting: Waiting) {
-        let call = match &waiting {
-            Waiting::Job(job) => Some(job.call),
-            Waiting::Owner(owner) => self.first_of(*owner),
-        };
-        self.waiting.borrow_mut().push_back(waiting);
-        if self.opening.get() < self.waiting.borrow().len() && self.open() {
+        self.waiting.borrow_mut().push_back((waiting, Instant::now()));
+        self.open_allowed();
+        self.watch();
+    }
+
+    /// Opens connections for what waits, as many as may be in use.
+    fn open_allowed(self: &Rc<Self>) {
+        while self.opening.get() < self.waiting.borrow().len()
+            && self.members.borrow().len() + self.opening.get() < self.allowed.get()
+            && self.open()
+        {}
+    }
+
+    /// Looks at what waits until nothing does.
+    fn watch(self: &Rc<Self>) {
+        if self.is_watched.replace(true) {
             return;
         }
-        let Some(call) = call else { return };
-        let pool = Rc::downgrade(self);
+        let (pool, mut served) = (Rc::downgrade(self), self.served.get());
         spawn(async move {
-            tokio::time::sleep(WAIT).await;
-            let Some(pool) = pool.upgrade() else { return };
-            let message = format!(
-                "all {MOST} connections a process opens to one database were in use for {} seconds",
-                WAIT.as_secs()
-            );
-            pool.fail_waiting(Some(call), &Failure { connects: true, ..Failure::general(message) });
+            loop {
+                tokio::time::sleep(LOOK).await;
+                let Some(pool) = pool.upgrade() else { return };
+                let Some(since) = pool.waiting.borrow().front().map(|(_, since)| *since) else {
+                    pool.allowed.set(ENOUGH);
+                    pool.is_watched.set(false);
+
+                    return;
+                };
+                let waited = since.elapsed();
+                if waited >= WAIT && pool.opening.get() == 0 {
+                    pool.fail_late();
+                }
+                let allowed = pool.allowed.get();
+                let stands = std::mem::replace(&mut served, pool.served.get()) == served;
+                pool.allowed.set(if stands {
+                    allowed.max(pool.members.borrow().len() + pool.waiting.borrow().len()).min(MOST)
+                } else if waited >= LONG {
+                    (allowed + 1).min(MOST)
+                } else {
+                    ENOUGH.max(allowed - 1)
+                });
+                pool.serve();
+                pool.open_allowed();
+            }
         });
+    }
+
+    /// Fails what waited as long as it may.
+    fn fail_late(&self) {
+        let message = format!(
+            "all {MOST} connections a process opens to one database were in use for {} seconds",
+            WAIT.as_secs()
+        );
+        let late = self.waiting.borrow().iter().filter(|(_, since)| since.elapsed() >= WAIT).count();
+        for _ in 0..late {
+            let Some(call) = self.first() else {
+                // Its owner is gone.
+                self.waiting.borrow_mut().pop_front();
+                continue;
+            };
+            self.fail_waiting(Some(call), &Failure { connects: true, ..Failure::general(message.clone()) });
+        }
+    }
+
+    /// The call of what waits first.
+    fn first(&self) -> Option<i64> {
+        self.waiting.borrow().front().and_then(|(waiting, _)| match waiting {
+            Waiting::Job(job) => Some(job.call),
+            Waiting::Owner(owner) => self.first_of(*owner),
+        })
     }
 
     /// The call the owner's session waits for a connection with.
@@ -351,7 +432,7 @@ impl Pool {
     fn fail_waiting(&self, call: Option<i64>, failure: &Failure) {
         let mut waiting = self.waiting.borrow_mut();
         let mut failed = Vec::new();
-        waiting.retain(|held| {
+        waiting.retain(|(held, _)| {
             let with = match held {
                 Waiting::Job(job) => Some(job.call),
                 Waiting::Owner(owner) => self.first_of(*owner),
@@ -406,10 +487,7 @@ impl Pool {
                     drop(place);
                     // The others may still get a connection that is open.
                     let is_last = pool.members.borrow().is_empty() && pool.opening.get() == 0;
-                    let first = pool.waiting.borrow().front().and_then(|waiting| match waiting {
-                        Waiting::Job(job) => Some(job.call),
-                        Waiting::Owner(owner) => pool.first_of(*owner),
-                    });
+                    let first = pool.first();
                     pool.fail_waiting(first.filter(|_| !is_last), &failure);
                 }
             }
@@ -451,10 +529,15 @@ impl Pool {
     fn serve(self: &Rc<Self>) {
         while !self.waiting.borrow().is_empty() {
             let Some(connection) = self.idle() else { return };
+            let is_owner = matches!(self.waiting.borrow().front(), Some((Waiting::Owner(_), _)));
+            if is_owner && self.taken() >= self.allowed.get() {
+                return;
+            }
+            self.served.set(self.served.get() + 1);
             let next = self.waiting.borrow_mut().pop_front();
             match next {
-                Some(Waiting::Job(job)) => connection.statement(job),
-                Some(Waiting::Owner(owner)) => self.seat(owner, &connection),
+                Some((Waiting::Job(job), _)) => connection.statement(job),
+                Some((Waiting::Owner(owner), _)) => self.seat(owner, &connection),
                 None => return,
             }
         }

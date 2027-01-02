@@ -2482,6 +2482,78 @@ for ((request = 0; request < 64; request++)); do
   fi
 done
 echo "The native web program queried PostgreSQL for 64 requests at once."
+# A thread has a few transactions at once, and more where each waits for the others: every one of these ends only once all
+# of them run. On one processor the program has one thread.
+cd "$project"
+"$sharp" new web held-app
+cd held-app
+rm -r app/Home tests
+cat > app/Module.sharp <<SHARP
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.SystemPostgresDatabase;
+
+module
+{
+    scoped Database = new SystemPostgresDatabase("$settings", "$user", "$password");
+}
+SHARP
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public Web(private Database database) {}
+
+    public async void main(HttpContext context)
+    {
+        if (context.request.url.endsWith("/make")) {
+            await this.database.execute("DROP SEQUENCE IF EXISTS met");
+            await this.database.execute("CREATE SEQUENCE met");
+
+            return;
+        }
+        const met = await this.database.transaction(() => this.met());
+        context.response.write(`met ${met}\n`);
+    }
+
+    private async int met()
+    {
+        // Each transaction sees at once how far the others took a sequence.
+        await this.database.scalar("SELECT nextval('met')");
+        int found = 0;
+        while (found < 24) {
+            const count = await this.database.scalar("SELECT last_value FROM met, pg_sleep(0.01)");
+            found = count as int ?? 0;
+        }
+
+        return found;
+    }
+}
+SHARP
+"$sharp" debug native "$project/held" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+mkfifo held-address
+local one=()
+if command -v taskset > /dev/null; then
+  one=(taskset -c "$(taskset -cp $$ | sed 's/.*: *//; s/[-,].*//')")
+fi
+"${one[@]}" "$project/held" --listen 127.0.0.1:0 > held-address &
+server=$!
+read -r -t 30 _ _ _ address < held-address
+curl --silent --show-error --max-time 60 "${address%/}/make"
+seq 24 | xargs -P 24 -I{} curl --silent --show-error --max-time 60 "$address" > met
+kill "$server"
+wait "$server"
+if [[ $(sort met | uniq -c | tr -s ' ') != " 24 met 24" ]]; then
+  echo "The native web program whose 24 transactions wait for each other answered:" >&2
+  sort met | uniq -c >&2
+  exit 1
+fi
+echo "The native web program ran 24 transactions at once on one thread."
 # The requests of every thread share a `singleton` database, and each thread takes a connection of its own for it.
 cd "$project"
 "$sharp" new web pooled-app
