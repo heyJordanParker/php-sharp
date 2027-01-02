@@ -874,11 +874,12 @@ impl LayoutPassState<'_> {
             return LayoutOutput::from_outer_size(clamped_size);
         }
 
+        let mut share_inputs = child_inputs;
+        share_inputs.parent_size.width = Some(width);
+        share_inputs.available_space.width = AvailableSpace::Definite(width);
+        let sharing: SmallVec<[u64; 4]> = shares.iter().filter_map(|index| inline_layout.layout.inline_boxes().nth(*index).map(|ibox| ibox.id)).collect();
         for index in shares {
-            let mut child_inputs = child_inputs;
-            child_inputs.parent_size.width = Some(width);
-            child_inputs.available_space.width = AvailableSpace::Definite(width);
-            inline_layout.layout.edit_inline_box(index, |ibox| self.measure_line_box(ibox, inputs, child_inputs, scale));
+            inline_layout.layout.edit_inline_box(index, |ibox| self.measure_line_box(ibox, inputs, share_inputs, scale));
         }
 
         let resolved_text_indent = text_indent
@@ -1251,7 +1252,7 @@ impl LayoutPassState<'_> {
                                 .maybe_resolve(container_content_size.height, resolve_calc_value),
                         };
                         let box_inputs =
-                            inline_box_inputs(style.size().width, margin, child_inputs);
+                            inline_box_inputs(style.size().width, margin, if sharing.contains(&ibox.id) { share_inputs } else { child_inputs });
                         let is_flow = matches!(style.effective_display().inside(), DisplayInside::Flow | DisplayInside::FlowRoot);
                         let fits = !is_flow && style.size().width.is_auto();
                         drop(style);
